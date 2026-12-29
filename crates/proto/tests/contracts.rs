@@ -81,8 +81,7 @@ fn hello_time_errors() {
     }
     for s in ["ok 1 time=0\n", "ok 1 time=18446744073709551615\n"] {
         let t = parse_time(s.as_bytes()).unwrap();
-        let n = write_time(t, &mut out).unwrap();
-        assert_eq!(&out[..n], s.as_bytes());
+        assert_eq!(format!("ok 1 time={t}\n"), s);
     }
     for s in [
         "ok 2 time=0\n",
@@ -101,10 +100,9 @@ fn hello_time_errors() {
         "too_large",
         "unavailable",
     ] {
-        let n = write_error(e, &mut out).unwrap();
-        assert_eq!(parse_error(&out[..n]).unwrap(), e);
+        assert_eq!(parse_error(format!("error {e}\n").as_bytes()), Ok(e));
     }
-    assert!(write_error("oops", &mut out).is_err());
+    assert!(parse_error(b"error oops\n").is_err());
 }
 #[test]
 fn jobs_roundtrip_worst_case() {
@@ -220,10 +218,10 @@ fn ack_roundtrip() {
 }
 #[test]
 fn config_validation() {
-    let wifi = Wifi::parse(b"ssid=My WiFi\npsk=some=password\n").unwrap();
-    assert_eq!(wifi.ssid, "My WiFi");
+    let list = WifiList::parse(b"ssid=My WiFi\npsk=some=password\n").unwrap();
+    let wifi = list.find("My WiFi").unwrap();
     assert_eq!(wifi.psk, "some=password");
-    assert!(Wifi::parse(b"psk=12345678\nssid=a\n").is_ok());
+    assert!(WifiList::parse(b"psk=12345678\nssid=a\n").is_err());
     for s in [
         "ssid=a\npsk=short\n",
         "ssid=\npsk=12345678\n",
@@ -234,10 +232,10 @@ fn config_validation() {
         "ssid=a\n",
         "ssid\npsk=12345678\n",
     ] {
-        assert!(Wifi::parse(s.as_bytes()).is_err());
+        assert!(WifiList::parse(s.as_bytes()).is_err());
     }
-    assert!(Wifi::parse(&vec![b'a'; 513]).is_err());
-    assert!(Wifi::parse(b"ssid=\xff\npsk=12345678\n").is_err());
+    assert!(WifiList::parse(&vec![b'a'; 513]).is_err());
+    assert!(WifiList::parse(b"ssid=\xff\npsk=12345678\n").is_err());
     for url in [
         "https://1.2.3.4:80",
         "http://host:80",
@@ -466,7 +464,7 @@ fn arbitrary_bytes_never_panic() {
         let _ = Hello::parse(&b);
         let _ = Ack::parse(&b);
         let _ = Companion::parse(&b);
-        let _ = Wifi::parse(&b);
+        let _ = WifiList::parse(&b);
         let _ = ResponseHead::parse(&b, ARTICLE_CAP);
         let _ = Article::decode(&b);
         let _ = TokenHeader::payload(&b);
@@ -699,10 +697,6 @@ fn hello_formats_and_image_jobs() {
     ] {
         assert!(Hello::parse(line(bad).as_bytes()).is_err(), "{bad:?}");
     }
-    assert_eq!(format_of("image"), Some("im1"));
-    assert_eq!(format_of("token"), Some("tk1"));
-    assert_eq!(format_of("article"), Some("ar1"));
-    assert_eq!(format_of("delete"), None);
     // An image job: picture cap and the show flag, like a token.
     let job = |kind: &str, len: usize, flag: &str| {
         format!("x3jobs 1\njob {ID} {kind} i-cat-0123456789ab {len} {HASH} {flag}\nend more=0\n")

@@ -19,7 +19,7 @@ use esp_radio::wifi::{
     AuthenticationMethod, Config, ap::AccessPointConfig, scan::ScanConfig, sta::StationConfig,
 };
 use x3_core::{
-    buttons::{Button, Debouncer, decode},
+    buttons::Button,
     dhcp, dns, gui,
     gui::Keys,
     reader::{FRAME_LEN, Frame},
@@ -76,16 +76,15 @@ pub async fn run(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &Bar) {
                 "Joining the new network\u{2026}",
                 Keys::NONE,
             );
+            // The newest network is last. Only that one is tried, so another
+            // saved network cannot answer for it.
             let mut buf = [0u8; 512];
             let result = match wifi::config(dev, &mut buf) {
                 Ok(list) => {
-                    // The newest network is last; a one-network try is honest.
-                    wifi::online(&mut dev.wifi, &list, None, out, async |_net, link, _out| {
-                        link.rssi
-                    })
-                    .await
+                    let ssid = list.iter().last().map_or("", |w| w.ssid);
+                    wifi::try_network(dev, out, ssid).await
                 }
-                Err(e) => Err(alloc::string::String::from(e)),
+                Err(e) => Err(e.into()),
             };
             let (title, body) = match result {
                 Ok(rssi) => (
@@ -112,7 +111,7 @@ pub async fn run(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &Bar) {
                 out,
                 bar,
                 "Setup timed out",
-                "Nothing was saved. Press Left on the Device screen to start again.\n\nBack returns.",
+                "Nothing was saved. To start again, choose Add a network on the Wi-Fi screen.\n\nBack returns.",
                 Keys::BACK,
             );
             wait_for_back(dev, out).await;
@@ -133,25 +132,14 @@ pub async fn run(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &Bar) {
 }
 
 async fn wait_for_back(dev: &mut Device<'_>, out: &mut Out<'_>) {
-    let mut debounce = Debouncer::default();
-    loop {
-        if out.read_byte().is_some() {
-            return;
-        }
-        let s = dev.buttons.sample();
-        let down = decode(s.bottom, s.side, s.power_pressed);
-        if down.is_some() {
-            dev.power.activity();
-        }
-        if debounce.feed(down) == Some(Button::Back) {
-            return;
-        }
+    while out.read_byte().is_none() && dev.key() != Some(Button::Back) {
         Timer::after(Duration::from_millis(20)).await;
     }
 }
 
 /// Draws the screen with the QR code. A plain function, so the 52 KB frame is
 /// gone from the stack before the radio session starts.
+#[inline(never)] // owns a frame
 fn draw(epd: &mut crate::epd::Epd<'_>, out: &mut Out<'_>, bar: &Bar, ssid: &str, password: &str) {
     let Some(style) = crate::reader_style() else {
         return;
@@ -187,7 +175,6 @@ async fn hotspot(
         wifi: radio,
         epd,
         sd_cs,
-        buttons,
         power,
         ..
     } = &mut *dev;
@@ -197,14 +184,12 @@ async fn hotspot(
     let rng = esp_hal::rng::Rng::new();
     let mut password = [0u8; page::PASSWORD_LEN];
     page::password(|| rng.random(), &mut password);
-    let mut suffix = [0u8; 4];
-    let mut suffix_source = [0u8; page::PASSWORD_LEN];
-    page::password(|| rng.random(), &mut suffix_source);
-    suffix.copy_from_slice(&suffix_source[..4]);
+    let mut suffix = [0u8; page::PASSWORD_LEN];
+    page::password(|| rng.random(), &mut suffix);
     let password = core::str::from_utf8(&password).unwrap_or("");
     let ssid = alloc::format!(
         "X3-setup-{}",
-        core::str::from_utf8(&suffix).unwrap_or("0000")
+        core::str::from_utf8(&suffix[..4]).unwrap_or("0000")
     );
     let ap = AccessPointConfig::default()
         .with_ssid(ssid.as_str())
@@ -236,8 +221,7 @@ async fn hotspot(
     let _ = writeln!(out, "setup: hotspot up, {} networks seen", names.len());
     draw(epd, out, bar, &ssid, password);
 
-    let seed =
-        (esp_hal::rng::Rng::new().random() as u64) << 32 | esp_hal::rng::Rng::new().random() as u64;
+    let seed = u64::from(rng.random()) << 32 | u64::from(rng.random());
     let mut resources = StackResources::<4>::new();
     let (net, mut runner) = embassy_net::new(
         interfaces.access_point,
@@ -282,7 +266,6 @@ async fn hotspot(
         let mut tcp = TcpSocket::new(net, &mut tcp_rx, &mut tcp_tx);
         tcp.set_timeout(Some(READ_LIMIT));
         let started = Instant::now();
-        let mut debounce = Debouncer::default();
         let mut packet = [0u8; 512];
         // One buffer for every answer, and `packet` for every request: the loop
         // handles one datagram at a time, and these live in the main task's future.
@@ -292,15 +275,7 @@ async fn hotspot(
             dns::REPLY_CAP
         }];
         loop {
-            if out.read_byte().is_some() {
-                return Ok(End::Back);
-            }
-            let s = buttons.sample();
-            let down = decode(s.bottom, s.side, s.power_pressed);
-            if down.is_some() {
-                power.activity();
-            }
-            if debounce.feed(down) == Some(Button::Back) {
+            if out.read_byte().is_some() || crate::buttons::key(power) == Some(Button::Back) {
                 return Ok(End::Back);
             }
             if started.elapsed() > SESSION {

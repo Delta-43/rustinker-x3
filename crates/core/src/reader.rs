@@ -12,6 +12,8 @@ use crate::{
     panel,
 };
 
+/// The longest article text, in bytes (PROTOCOL.md).
+pub const MAX_TEXT: usize = 262_144;
 pub const WIDTH: usize = 528;
 pub const HEIGHT: usize = 792;
 pub const STRIDE: usize = WIDTH / 8;
@@ -213,7 +215,7 @@ fn draw_line(frame: &mut Frame<'_>, text: &str, style: &Style<'_>, l: &Line, bas
 
 /// Rejects text the layout cannot show: too long, or control characters.
 pub fn validate(text: &str) -> Result<(), Error> {
-    if text.len() > crate::text::MAX_TEXT {
+    if text.len() > MAX_TEXT {
         return Err(Error::TooLarge);
     }
     if text

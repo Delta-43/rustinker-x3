@@ -17,7 +17,6 @@ ignore = [
     { id = "RUSTSEC-2023-0071", reason = "Marvin attack on RSA private-key operations (rsa via jsonwebtoken, companion only). We only verify signatures with a public key. There is no patched release." },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable. A build-time macro crate used by the ESP HAL stack." },
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained, not vulnerable. Build-time only, through esp-config; not in the firmware image." },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, not vulnerable. Used by the host-only font tool (fontdue) to rasterise the bundled Literata; never on the device or the companion." },
 ]
 
 [licenses]

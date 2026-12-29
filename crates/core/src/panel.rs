@@ -18,9 +18,6 @@ pub enum Pattern {
     /// A 96-pixel black square at raw (0, 0), a 48-pixel one to its right
     /// along raw x and a 24-pixel one below it along raw y, on white.
     Corners,
-    /// A black 96-pixel square at raw x `step * 96`, row band 216..312, for
-    /// partial (fast) refresh tests.
-    Block(u8),
 }
 
 impl Pattern {
@@ -43,10 +40,6 @@ impl Pattern {
                 (x < 96 && y < 96)
                     || ((120..168).contains(&x) && y < 48)
                     || (x < 24 && (120..144).contains(&y))
-            }
-            Self::Block(step) => {
-                let x0 = (step as usize % (WIDTH / 96)) * 96;
-                (x0..x0 + 96).contains(&x) && (216..312).contains(&y)
             }
         }
     }

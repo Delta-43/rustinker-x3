@@ -313,6 +313,37 @@ mod tests {
         let p = token_preview(&b).unwrap();
         p.pixels().filter(|p| p[0] == 255).count() as f32 / p.pixels().count() as f32
     }
+    /// The device's count strip fits under a converted Scryfall card
+    /// (745 × 1040), upright or turned, and the card reaches the top edge.
+    #[test]
+    fn a_scryfall_card_leaves_room_for_the_strip() {
+        use x3_core::{
+            reader::{FRAME_LEN, Frame, HEIGHT},
+            tally::{Fit, STRIP_H},
+            token::{BASE, Decoder},
+        };
+        for (w, h) in [(745, 1040), (1040, 745)] {
+            let card = GrayImage::from_pixel(w, h, Luma([20]));
+            let mut png = std::io::Cursor::new(Vec::new());
+            card.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let payload = token(png.get_ref(), super::Fit::Contain, Orientation::Auto).unwrap();
+            let draw = |lift| {
+                let mut buf = Box::new([0xFF; FRAME_LEN]);
+                let mut d = Decoder::new(&payload, BASE).unwrap().lifted(lift);
+                d.feed(&mut Frame(&mut buf), &payload[16..]).unwrap();
+                buf
+            };
+            let mut plain = draw(0);
+            let fit = Fit::of(&Frame(&mut plain)).expect("room for the strip");
+            assert!(fit.lift > 0);
+            // Moving the frame and drawing it higher are the same.
+            fit.apply(&mut Frame(&mut plain));
+            let mut lifted = draw(fit.lift);
+            assert!(plain == lifted);
+            let f = Frame(&mut lifted);
+            assert!(f.is_ink(264, 0) && !f.is_ink(264, HEIGHT - STRIP_H));
+        }
+    }
     #[test]
     fn token_dithering_is_clean_deterministic_and_tone_true() {
         let flat = Quality {

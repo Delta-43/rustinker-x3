@@ -323,6 +323,9 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
         on_screen[..o.item().len()].copy_from_slice(o.item().as_bytes());
         on_screen_len = o.item().len();
     }
+    if let Err(e) = sd::make_decks(dev.epd.bus(), &mut dev.sd_cs) {
+        let _ = writeln!(out, "receive: {e}");
+    }
     let mut pin = [0u8; 64];
     let chosen = wifi::chosen(dev, &mut pin);
     let t0 = Instant::now();
@@ -344,7 +347,7 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
         async |net: Stack<'_>, link: &wifi::Link, out| {
             timing = (link.joined_ms, link.address_ms);
             network = Some(link.network);
-            sd::with_data_async(epd.bus(), sd_cs, async |store| {
+            sd::with_data_async(epd.bus(), sd_cs, async |store, decks| {
             let mut index = Index::load(store).map_err(|_| "cannot read /X3/DATA")?;
             let mut rx = [0u8; RX_LEN];
             let mut tx = [0u8; TX_LEN];
@@ -399,6 +402,10 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
                     let _ = writeln!(out, "receive: gc stopped: {e:?}");
                 }
             }
+            let mut deck = Decks::default();
+            if let (Some(files), true) = (decks, report.result.is_ok()) {
+                deck = copy_decks(&mut tcp, files, &companion, report.remote, out).await;
+            }
             let live = index.iter().count();
             let tokens = index.iter().filter(|r| r.token).count();
             let _ = writeln!(
@@ -407,7 +414,7 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
                 stack::untouched(),
                 stack::size()
             );
-            Ok((report, evicted, index.articles_evicted))
+            Ok((report, evicted, index.articles_evicted, deck))
         })
         .await
         },
@@ -422,10 +429,12 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
     let ms = t0.elapsed().as_millis();
     let mut counts = (0, 0, 0, 0);
     let mut articles_evicted = 0;
+    let mut decks = Decks::default();
     let mut shown = None;
     let mut remote = None;
     let outcome: Result<(), String> = match r {
-        Ok(Ok((mut report, evicted, articles))) => {
+        Ok(Ok((mut report, evicted, articles, deck))) => {
+            decks = deck;
             counts = (report.received, report.deleted, report.rejected, evicted);
             remote = Some(report.remote);
             articles_evicted = articles;
@@ -478,7 +487,7 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
         None => "-",
     };
     let line = format!(
-        "{} up={}s ms={ms} join={} dhcp={} net={} route={route} new={} del={} rej={} ev={} aev={} result={} mean_ma={} uah={} samples={} mv={} soc={} mah={}\n",
+        "{} up={}s ms={ms} join={} dhcp={} net={} route={route} new={} del={} rej={} ev={} aev={} deck={}/{} result={} mean_ma={} uah={} samples={} mv={} soc={} mah={}\n",
         when.map_or(String::from("-"), |t| format!("{t}")),
         Instant::now().as_secs(),
         timing.0,
@@ -489,6 +498,8 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
         counts.2,
         counts.3,
         articles_evicted,
+        decks.fetched,
+        decks.left,
         outcome
             .as_ref()
             .map_or_else(|e| e.replace(' ', "_"), |()| String::from("ok")),
@@ -509,7 +520,10 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
         None => String::from("unknown"),
     };
     let took = format!("{}.{} s", ms / 1000, ms % 1000 / 100);
-    let used = used_uah.map(|u| format!("{}.{:03} mAh", u / 1000, u.rem_euclid(1000)));
+    // Nothing is used while it charges.
+    let used = used_uah
+        .filter(|u| *u >= 0)
+        .map(|u| format!("{}.{:03} mAh", u / 1000, u % 1000));
     let network_name = network
         .and_then(|n| wifi.iter().nth(n))
         .map_or(String::from("not joined"), |w| String::from(w.ssid));
@@ -524,6 +538,7 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
         outcome: &outcome,
         counts,
         articles_evicted,
+        decks,
         took: &took,
         used: used.as_deref(),
         battery: &battery,
@@ -531,8 +546,10 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
     // A `show` token replaces the summary on the panel (PROTOCOL.md A.2);
     // its `displayed` ack goes out at the next Receive.
     if let Some(token) = shown {
-        match tokens::draw(dev, out, token.item()) {
+        match tokens::draw(dev, out, token.item(), true) {
             Ok(()) => {
+                // It stays through sleep, until a key brings Home back.
+                dev.keep_picture = true;
                 tokens::set_owed(dev, out, Some(&token));
                 return;
             }
@@ -542,6 +559,64 @@ pub async fn receive(dev: &mut Device<'_>, out: &mut Out<'_>) {
         }
     }
     show(dev, out, &result);
+}
+
+/// What a Receive did for the decks (ADR 034).
+#[derive(Clone, Copy, Default)]
+struct Decks {
+    fetched: usize,
+    left: usize,
+}
+
+/// Token pictures fetched in one go. Each go has its own time limit, so a new
+/// deck may take minutes while a dead connection still ends soon.
+const DECK_GO: usize = 4;
+const DECK_LIMIT: Duration = Duration::from_secs(60);
+
+/// Makes the decks on the card match the companion's. A failure here does not
+/// fail the Receive: what arrived stays, and the next one goes on from there.
+async fn copy_decks(
+    tcp: &mut Tcp<'_>,
+    files: &mut impl x3_core::decks::Files,
+    companion: &Companion<'_>,
+    remote: bool,
+    out: &mut Out<'_>,
+) -> Decks {
+    let mut done = Decks::default();
+    let t = Instant::now();
+    let mut thumb = alloc::boxed::Box::new(x3_core::thumb::Thumb::new());
+    loop {
+        tcp.deadline = Instant::now() + DECK_LIMIT;
+        let go = x3_core::decks::sync(tcp, files, companion, remote, &mut thumb, DECK_GO).await;
+        match go {
+            Ok(o) if !o.supported => {
+                let _ = writeln!(out, "receive: this companion has no decks");
+                return done;
+            }
+            Ok(o) => {
+                done.fetched += o.fetched;
+                done.left = o.left;
+                let _ = writeln!(
+                    out,
+                    "receive: {} decks, {} pictures: {} fetched, {} left, {} removed, {} ms",
+                    o.decks,
+                    o.pictures,
+                    done.fetched,
+                    o.left,
+                    o.removed,
+                    t.elapsed().as_millis()
+                );
+                if o.left == 0 || o.fetched == 0 {
+                    return done;
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(out, "receive: decks stopped: {} ({e:?})", e.message());
+                done.left = done.left.max(1);
+                return done;
+            }
+        }
+    }
 }
 
 /// What the result page says.
@@ -554,6 +629,7 @@ struct ResultScreen<'a> {
     /// New, deleted, rejected, tokens evicted.
     counts: (usize, usize, usize, usize),
     articles_evicted: usize,
+    decks: Decks,
     took: &'a str,
     used: Option<&'a str>,
     battery: &'a str,
@@ -561,6 +637,7 @@ struct ResultScreen<'a> {
 
 /// Draws the result page in the Home design with a full refresh. Back or
 /// Confirm returns to Home.
+#[inline(never)] // owns a frame
 fn show(dev: &mut Device<'_>, out: &mut Out<'_>, r: &ResultScreen<'_>) {
     use x3_core::{
         reader::{FRAME_LEN, Frame},
@@ -582,6 +659,8 @@ fn show(dev: &mut Device<'_>, out: &mut Out<'_>, r: &ResultScreen<'_>) {
                 new,
                 deleted,
                 rejected,
+                deck_tokens: r.decks.fetched,
+                deck_left: r.decks.left,
                 made_room: tokens_evicted + r.articles_evicted,
                 network: r.network,
                 route: r.route,

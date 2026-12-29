@@ -41,12 +41,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     sim::token(2)
         .map_err(|e| format!("{e:?}"))?
         .save(format!("{dir}/token-2.png"))?;
-    let (page, _) = sim::article(sim::ARTICLE, 0).map_err(|e| format!("{e:?}"))?;
-    page.save(format!("{dir}/article.png"))?;
-    let long = [sim::ARTICLE; 3].join("\n\n");
-    let (_, next) = sim::article(&long, 0).map_err(|e| format!("{e:?}"))?;
-    let (second, _) = sim::article(&long, next).map_err(|e| format!("{e:?}"))?;
-    second.save(format!("{dir}/article-page2.png"))?;
     let mut offset = 0;
     for n in 1..=3 {
         let (page, next) =

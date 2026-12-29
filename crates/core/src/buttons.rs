@@ -94,3 +94,15 @@ pub fn decode(bottom_raw: Option<u16>, side_raw: Option<u16>, power: bool) -> Op
         .and_then(bottom)
         .or_else(|| side_raw.and_then(side))
 }
+
+/// The next selection in a list of `len`: past the end is the top, before the
+/// top is the end. Stays at 0 for an empty list.
+pub fn roll(at: usize, len: usize, forward: bool) -> usize {
+    match (len, forward) {
+        (0, _) => 0,
+        (_, true) if at + 1 >= len => 0,
+        (_, true) => at + 1,
+        (_, false) if at == 0 || at >= len => len - 1,
+        (_, false) => at - 1,
+    }
+}

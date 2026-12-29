@@ -9,6 +9,7 @@ from Literata 3.103, the googlefonts/literata release
 | --- | --- | --- |
 | `literata-regular-24.x3f` | `fonts/ttf/Literata-Regular.ttf` | 24 px, body |
 | `literata-bold-28.x3f` | `fonts/ttf/Literata-Bold.ttf` | 28 px, headings |
+| `literata-bold-46-digits.x3f` | `fonts/ttf/Literata-Bold.ttf` | 46 px, digits only, token counts |
 
 Characters: `x3_tools::font::charset` (Latin, Polish, Latin-1, Greek,
 punctuation, arrows, maths operators the font has). Rebuilt 2026-10-27 with
@@ -19,6 +20,7 @@ Rebuild:
 ```
 cargo run -p x3-tools -- font Literata-Regular.ttf 24 assets/fonts/literata-regular-24.x3f
 cargo run -p x3-tools -- font Literata-Bold.ttf 28 assets/fonts/literata-bold-28.x3f
+cargo run -p x3-tools -- font Literata-Bold.ttf 46 assets/fonts/literata-bold-46-digits.x3f "0123456789+/×"
 ```
 
 Licence: SIL Open Font License 1.1, copyright 2017 The Literata Project

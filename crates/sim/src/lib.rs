@@ -1,109 +1,12 @@
-//! Host preview with fixed 10×20 Latin-2 glyphs, including Polish letters.
+//! The screens the device draws, as pictures, with its own fonts and layout.
 pub mod disk;
 pub mod receive;
-use embedded_graphics::{
-    draw_target::DrawTarget,
-    geometry::{OriginDimensions, Size},
-    mono_font::{MonoTextStyle, iso_8859_2::FONT_10X20},
-    pixelcolor::BinaryColor,
-    prelude::*,
-    text::{Baseline, Text},
-};
 use image::{GrayImage, Luma};
 use x3_core::{
     Error,
     bitmap::{HEIGHT, WIDTH},
-    text,
 };
-pub const ARTICLE: &str = "# Czytanie bez telefonu\n\nZażółć gęślą jaźń. Pchnąć w tę łódź jeża lub ośm skrzyń fig.\n\nTo jest przykładowy artykuł zapisany na karcie pamięci. Strony zachowują polskie litery i można je czytać bez połączenia z siecią.\n\n# A quiet afternoon\n\nThe e-ink screen keeps its image while the device sleeps. This sample contains original text and no card art.\n\nA long word: abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.\n\nSoft hyphen: prze\u{ad}czytany. Unsupported symbols: 😀.";
-struct Canvas(GrayImage);
-impl OriginDimensions for Canvas {
-    fn size(&self) -> Size {
-        Size::new(WIDTH as u32, HEIGHT as u32)
-    }
-}
-impl DrawTarget for Canvas {
-    type Color = BinaryColor;
-    type Error = core::convert::Infallible;
-    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
-    where
-        I: IntoIterator<Item = Pixel<Self::Color>>,
-    {
-        for Pixel(p, c) in pixels {
-            if p.x >= 0 && p.y >= 0 && (p.x as usize) < WIDTH && (p.y as usize) < HEIGHT {
-                self.0.put_pixel(
-                    p.x as u32,
-                    p.y as u32,
-                    Luma([if c == BinaryColor::On { 0 } else { 255 }]),
-                );
-            }
-        }
-        Ok(())
-    }
-}
-/// Characters per line and lines per screen for the 10×20 simulator font.
-const COLUMNS: usize = 74;
-const ROWS: usize = 21;
-/// Start offsets of every screen, in reading order. At most `limit` pages.
-pub fn article_pages(text: &str, limit: usize) -> Result<Vec<usize>, Error> {
-    let mut pages = vec![0];
-    let mut offset = 0;
-    while pages.len() < limit {
-        let next = text::page(text, COLUMNS, ROWS, offset, |_, _| {})?;
-        if next <= offset || text[next..].trim().is_empty() {
-            break;
-        }
-        pages.push(next);
-        offset = next;
-    }
-    Ok(pages)
-}
-pub fn article(text: &str, offset: usize) -> Result<(GrayImage, usize), Error> {
-    let mut canvas = Canvas(GrayImage::from_pixel(
-        WIDTH as u32,
-        HEIGHT as u32,
-        Luma([255]),
-    ));
-    let next = text::page(text, COLUMNS, ROWS, offset, |row, line| {
-        let mut rendered = String::new();
-        for c in line.text.chars().filter(|&c| c != '\u{ad}') {
-            // The Latin-2 simulator font lacks typographic punctuation; the
-            // stored text keeps it. The device font must cover it.
-            match c {
-                '\t' => rendered.push(' '),
-                '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{2032}' => rendered.push('\''),
-                '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{2033}' | '\u{ab}' | '\u{bb}' => {
-                    rendered.push('"')
-                }
-                '\u{2013}' | '\u{2014}' | '\u{2212}' => rendered.push('-'),
-                '\u{2026}' => rendered.push_str("..."),
-                '\u{a0}' | '\u{2009}' | '\u{202f}' => rendered.push(' '),
-                '\u{2022}' => rendered.push('*'),
-                _ => rendered.push(c),
-            }
-        }
-        if line.hyphen {
-            rendered.push('-');
-        }
-        let _ = Text::with_baseline(
-            &rendered,
-            Point::new(24, 24 + row as i32 * 23),
-            MonoTextStyle::new(&FONT_10X20, BinaryColor::On),
-            Baseline::Top,
-        )
-        .draw(&mut canvas);
-        if line.heading {
-            let _ = Text::with_baseline(
-                &rendered,
-                Point::new(25, 24 + row as i32 * 23),
-                MonoTextStyle::new(&FONT_10X20, BinaryColor::On),
-                Baseline::Top,
-            )
-            .draw(&mut canvas);
-        }
-    })?;
-    Ok((canvas.0, next))
-}
+
 /// Original geometric test card; no third-party art.
 pub fn token(bpp: u8) -> Result<GrayImage, Error> {
     let mut grey = vec![0; WIDTH * HEIGHT];
@@ -128,6 +31,8 @@ pub fn token(bpp: u8) -> Result<GrayImage, Error> {
     Ok(image)
 }
 
+/// The count strip's digits (ADR 033).
+pub static DIGIT_FONT: &[u8] = include_bytes!("../../../assets/fonts/literata-bold-46-digits.x3f");
 /// Device fonts and style for reader (ADR 020).
 pub static BODY_FONT: &[u8] = include_bytes!("../../../assets/fonts/literata-regular-24.x3f");
 pub static HEADING_FONT: &[u8] = include_bytes!("../../../assets/fonts/literata-bold-28.x3f");
@@ -145,6 +50,20 @@ pub fn reader_style() -> Result<x3_core::reader::Style<'static>, Error> {
 /// A sample with the companion's soft hyphens (U+00AD) already inserted.
 pub const READER_SAMPLE: &str = "# Czytanie bez telefonu\n\nZażółć gęślą jaźń. Pchnąć w\u{a0}tę łódź jeża lub ośm skrzyń fig. „Cytat w\u{a0}cudzysłowie” – oraz myślnik… i\u{a0}wielokropek.\n\nTo jest przy\u{ad}kła\u{ad}do\u{ad}wy ar\u{ad}ty\u{ad}kuł za\u{ad}pi\u{ad}sa\u{ad}ny na kar\u{ad}cie pa\u{ad}mię\u{ad}ci. Stro\u{ad}ny za\u{ad}cho\u{ad}wu\u{ad}ją pol\u{ad}skie li\u{ad}te\u{ad}ry i\u{a0}moż\u{ad}na je czy\u{ad}tać bez po\u{ad}łą\u{ad}cze\u{ad}nia z\u{a0}sie\u{ad}cią, na\u{ad}wet gdy te\u{ad}le\u{ad}fon le\u{ad}ży w\u{a0}dru\u{ad}gim po\u{ad}ko\u{ad}ju.\n\n# A quiet afternoon\n\nThe e-ink screen keeps its im\u{ad}age while the de\u{ad}vice sleeps. Jus\u{ad}ti\u{ad}fied text fills each line to the right mar\u{ad}gin, and the last line of a para\u{ad}graph stays ragged. This sam\u{ad}ple con\u{ad}tains orig\u{ad}i\u{ad}nal text and no card art.\n\nUn\u{ad}sup\u{ad}port\u{ad}ed sym\u{ad}bols fall back: 😀.\n";
 
+/// Where every page of `text` starts, as the device breaks it.
+pub fn reader_pages(text: &str) -> Result<Vec<usize>, Error> {
+    let style = reader_style()?;
+    let mut pages = vec![0];
+    let mut at = 0;
+    loop {
+        let next = x3_core::reader::next_page(text, &style, at)?;
+        if next <= at || next >= text.len() {
+            return Ok(pages);
+        }
+        pages.push(next);
+        at = next;
+    }
+}
 /// One portrait reader page as a 528×792 image, and the next page's offset.
 pub fn reader_page(text: &str, offset: usize) -> Result<(GrayImage, usize), Error> {
     use x3_core::reader::{FRAME_LEN, Frame, HEIGHT as H, WIDTH as W, render_page};
@@ -166,15 +85,71 @@ pub fn reader_page(text: &str, offset: usize) -> Result<(GrayImage, usize), Erro
     Ok((img, next))
 }
 
+/// A token as the device first shows it (ADR 033): the card at the top edge
+/// and the counts below, or the bare picture if there is no room for them.
+/// A landscape token comes upright, with the counts at its side.
+pub fn token_screen(payload: &[u8]) -> Result<GrayImage, Error> {
+    use x3_core::{
+        reader::{FRAME_LEN, Frame, HEIGHT as H, WIDTH as W},
+        tally::{Field, Fit, Tally, strip},
+        token::{BASE, Decoder, HEADER_LEN, HIGH, LOW},
+    };
+    let plain = x3_tools::token_preview(payload).map_err(|_| Error::Invalid)?;
+    let (head, body) = payload.split_at(HEADER_LEN);
+    let plane = |mask, lift| {
+        let mut buf = Box::new([0u8; FRAME_LEN]);
+        let mut frame = Frame(&mut buf);
+        frame.clear();
+        let mut d = Decoder::new(head, mask)?.lifted(lift);
+        d.feed(&mut frame, body)?;
+        Ok::<_, Error>((buf, d.landscape(), d.header().bpp))
+    };
+    let (mut base, landscape, bpp) = plane(BASE, 0)?;
+    let mut base = Frame(&mut base);
+    let Some(fit) = Fit::of(&base).filter(|_| bpp == 2) else {
+        return Ok(plain);
+    };
+    fit.apply(&mut base);
+    let digits = x3_core::font::Font::parse(DIGIT_FONT).map_err(|_| Error::Invalid)?;
+    strip(
+        &mut base,
+        &reader_style()?,
+        &digits,
+        Tally::default(),
+        Field::default(),
+    );
+    let (mut low, mut high) = (plane(LOW, fit.lift)?.0, plane(HIGH, fit.lift)?.0);
+    let (low, high) = (Frame(&mut low), Frame(&mut high));
+    let screen = GrayImage::from_fn(W as u32, H as u32, |x, y| {
+        let at = (x as usize, y as usize);
+        Luma([
+            match (
+                base.is_ink(at.0, at.1),
+                high.is_ink(at.0, at.1),
+                low.is_ink(at.0, at.1),
+            ) {
+                (false, ..) => 255,
+                (_, false, _) => 0,
+                (_, _, true) => 85,
+                (_, _, false) => 170,
+            },
+        ])
+    });
+    Ok(if landscape {
+        image::imageops::rotate270(&screen)
+    } else {
+        screen
+    })
+}
+
 /// Every device GUI screen as a 528×792 image, with sample data.
 pub fn gui_screens() -> Result<Vec<(&'static str, GrayImage)>, Error> {
-    use x3_core::gui::{self, Keys, Status, Step};
+    use x3_core::gui::{self, Keys, Status};
     use x3_core::reader::{FRAME_LEN, Frame, HEIGHT as H, WIDTH as W};
     let style = reader_style()?;
     let st = Status {
         clock: "14:07",
         battery: 82,
-        wifi: true,
     };
     let mut out = Vec::new();
     let mut shoot = |name: &'static str, draw: &dyn Fn(&mut Frame<'_>)| {
@@ -201,6 +176,8 @@ pub fn gui_screens() -> Result<Vec<(&'static str, GrayImage)>, Error> {
     let home = HomeInfo {
         card: true,
         articles: 5,
+        decks: 3,
+        tokens: 31,
         pictures: 6,
         last_receive: Some(DateTime {
             year: 2026,
@@ -219,7 +196,7 @@ pub fn gui_screens() -> Result<Vec<(&'static str, GrayImage)>, Error> {
     };
     shoot("gui-home", &|f| screens::home(f, &style, &st, &home, 0));
     shoot("gui-home-tile", &|f| {
-        screens::home(f, &style, &st, &home, 2)
+        screens::home(f, &style, &st, &home, 1)
     });
     let empty = HomeInfo {
         card: false,
@@ -227,11 +204,7 @@ pub fn gui_screens() -> Result<Vec<(&'static str, GrayImage)>, Error> {
         last_receive: None,
         ..home
     };
-    let low = Status {
-        wifi: false,
-        battery: 12,
-        ..st
-    };
+    let low = Status { battery: 12, ..st };
     shoot("gui-home-empty", &|f| {
         screens::home(f, &style, &low, &empty, 3)
     });
@@ -265,43 +238,72 @@ pub fn gui_screens() -> Result<Vec<(&'static str, GrayImage)>, Error> {
         screens::library(f, &style, &st, &[], &[], 0);
     });
     let ids = [
-        "t-treasure-0123456789ab",
-        "t-goblin-warrior-0123456789ab",
-        "t-elspeths-soldier-0123456789ab",
         "i-harbour-at-dusk-0123456789ab",
-        "t-0123456789abcdef0123456789abcdef",
+        "i-boarding-pass-0123456789ab",
+        "i-0123456789abcdef0123456789abcdef",
     ];
-    shoot("gui-tokens", &|f| {
+    shoot("gui-pictures", &|f| {
         screens::pictures(f, &style, &st, &ids, 1)
     });
-    let steps = [
-        Step {
-            label: "Wi-Fi: Home network",
-            state: "joined",
-        },
-        Step {
-            label: "Treasure",
-            state: "received",
-        },
-        Step {
-            label: "Goblin",
-            state: "received",
-        },
-        Step {
-            label: "Czytanie bez telefonu",
-            state: "received",
-        },
-        Step {
-            label: "Old article",
-            state: "deleted",
-        },
-        Step {
-            label: "Soldier",
-            state: "downloading",
-        },
-    ];
-    shoot("gui-receive", &|f| {
-        gui::receive(f, &style, &st, "Receive", 3, 5, &steps, Keys::NONE);
+    use screens::{DeckInfo, TokensInfo};
+    use x3_core::gui::Place;
+    let deck = |name, tokens, source| {
+        Some(DeckInfo {
+            name,
+            tokens,
+            source,
+        })
+    };
+    let tokens = TokensInfo {
+        deck: 1,
+        decks: 3,
+        around: [
+            deck("Winota: Snowball Stax", 24, "Archidekt"),
+            deck("Counter Intelligence", 7, "Moxfield"),
+            deck("Single tokens", 2, "sent one by one"),
+        ],
+        at: 2,
+        places: [Place::Picture; 3],
+        name: "Golem",
+        note: "3/3",
+    };
+    // Plain greys stand in for the cards; no third-party art.
+    let mut previews = Vec::new();
+    for grey in [0xFFu8, 0x9A, 0x55] {
+        let mut t = Box::new(x3_core::thumb::Thumb::new());
+        t.start(&x3_proto::payload::TokenHeader {
+            bpp: 2,
+            width: W as u16,
+            height: H as u16,
+            crc: 0,
+        });
+        for y in 0..H {
+            let black = !(57..735).contains(&y);
+            let mut row = [if black { 0 } else { grey }; W / 4];
+            row[..7].fill(0);
+            row[W / 4 - 7..].fill(0);
+            t.feed(&row).expect("one frame");
+        }
+        previews.push(*t.finish().expect("one frame"));
+    }
+    shoot("gui-tokens", &|f| {
+        screens::tokens(f, &style, &st, &tokens);
+        for (i, p) in previews.iter().enumerate() {
+            gui::preview(f, i, 0, p);
+        }
+    });
+    shoot("gui-tokens-reset", &|f| {
+        let t = TokensInfo {
+            at: 7,
+            places: [Place::Picture, Place::Reset, Place::Missing],
+            ..tokens
+        };
+        screens::tokens(f, &style, &st, &t);
+        gui::preview(f, 0, 0, &previews[0]);
+    });
+    shoot("gui-tokens-empty", &|f| screens::no_tokens(f, &style, &st));
+    shoot("gui-reset-counts", &|f| {
+        screens::reset_counts(f, &style, &st, "Counter Intelligence")
     });
     let device = DeviceInfo {
         wifi: WifiSummary::Chosen("My iPhone"),
@@ -330,18 +332,23 @@ pub fn gui_screens() -> Result<Vec<(&'static str, GrayImage)>, Error> {
             second: 0,
         }),
         articles: 3,
-        pictures: 20,
+        tokens: 31,
+        pictures: 6,
         stack_free: 59 * 1024,
     };
     shoot("gui-about", &|f| screens::about(f, &style, &st, &about));
-    shoot("gui-storage", &|f| screens::storage(f, &style, &st, 3, 20));
+    shoot("gui-storage", &|f| {
+        screens::storage(f, &style, &st, 3, 31, 6)
+    });
     shoot("gui-delete-everything", &|f| {
-        screens::delete_everything(f, &style, &st, 3, 20);
+        screens::delete_everything(f, &style, &st, 3, 31, 6);
     });
     let done = ReceiveDone {
         new: 1,
         deleted: 0,
         rejected: 1,
+        deck_tokens: 7,
+        deck_left: 0,
         made_room: 1,
         network: "My iPhone",
         route: "Internet (signed)",
@@ -365,6 +372,20 @@ pub fn gui_screens() -> Result<Vec<(&'static str, GrayImage)>, Error> {
     shoot("gui-no-card", &|f| screens::no_card(f, &style, &st));
     shoot("gui-sleep-set", &|f| {
         screens::sleep_picture_set(f, &style, &st, true)
+    });
+    // A plain frame stands in for the card; no third-party art.
+    let digits = x3_core::font::Font::parse(DIGIT_FONT)?;
+    shoot("gui-token-strip", &|f| {
+        use x3_core::tally::{Field, STRIP_H, Tally, strip};
+        f.clear();
+        let h = (H - STRIP_H) as i32;
+        gui::fill(f, 0, 0, W as i32, h, true);
+        gui::fill(f, 20, 20, W as i32 - 40, h - 40, false);
+        let tally = Tally {
+            tokens: 3,
+            counters: 12,
+        };
+        strip(f, &style, &digits, tally, Field::Counters);
     });
     shoot("gui-wifi-setup", &|f| {
         gui::wifi_setup(
@@ -412,12 +433,6 @@ mod tests {
         golden("token-2.png", token(2).unwrap());
     }
     #[test]
-    fn article_golden() {
-        let (frame, next) = article(ARTICLE, 0).unwrap();
-        assert!(next > 0);
-        golden("article.png", frame);
-    }
-    #[test]
     fn reader_golden() {
         // Chosen on the panel, 2026-10-27 (24/28 px, ADR 020).
         let (frame, next) = reader_page(READER_SAMPLE, 0).unwrap();
@@ -426,17 +441,80 @@ mod tests {
     }
     #[test]
     fn polish_glyphs_are_distinct() {
-        let (a, _) = article("ą ć ę ł ń ó ś ź ż", 0).unwrap();
-        let (b, _) = article("a c e l n o s z z", 0).unwrap();
+        let (a, _) = reader_page("ą ć ę ł ń ó ś ź ż", 0).unwrap();
+        let (b, _) = reader_page("a c e l n o s z z", 0).unwrap();
         assert_ne!(a, b);
     }
     #[test]
-    fn second_page_golden() {
-        let long = [ARTICLE; 3].join("\n\n");
-        let (_, next) = article(&long, 0).unwrap();
-        assert!(next > 0 && next < long.len());
-        let (frame, end) = article(&long, next).unwrap();
-        assert!(end > next);
-        golden("article-page2.png", frame);
+    fn pages_follow_on() {
+        let long = [READER_SAMPLE; 3].join("\n\n");
+        let pages = reader_pages(&long).unwrap();
+        assert!(pages.len() > 1);
+        for (n, start) in pages.iter().enumerate() {
+            let (_, next) = reader_page(&long, *start).unwrap();
+            assert_eq!(next, *pages.get(n + 1).unwrap_or(&long.len()));
+        }
+        assert_eq!(reader_pages("").unwrap(), [0]);
+    }
+}
+
+#[cfg(test)]
+mod token_screen_tests {
+    use super::*;
+    use x3_core::tally::STRIP_H;
+
+    /// A card with a mark in one corner, so a wrong turn shows.
+    fn card(w: u32, h: u32) -> Vec<u8> {
+        let card = GrayImage::from_fn(w, h, |x, y| {
+            Luma([if x < w / 4 && y < h / 4 {
+                0
+            } else {
+                (x * 200 / w) as u8 + 40
+            }])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        card.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        x3_tools::token(
+            &png.into_inner(),
+            x3_tools::Fit::Contain,
+            x3_tools::Orientation::Auto,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_token_moves_to_the_edge_and_keeps_every_pixel() {
+        for (w, h) in [(745, 1040), (1040, 745)] {
+            let payload = card(w, h);
+            let plain = x3_tools::token_preview(&payload).unwrap();
+            let screen = token_screen(&payload).unwrap();
+            assert_eq!(screen.dimensions(), plain.dimensions());
+            // Turned back to the way the device holds it, the card is at the
+            // top and only the blank rows above it are gone.
+            let hold = |i: &GrayImage| {
+                if w > h {
+                    image::imageops::rotate90(i)
+                } else {
+                    i.clone()
+                }
+            };
+            let (plain, screen) = (hold(&plain), hold(&screen));
+            let blank = |i: &GrayImage, y| (0..i.width()).all(|x| i.get_pixel(x, y)[0] == 255);
+            let lift = (0..plain.height()).find(|&y| !blank(&plain, y)).unwrap();
+            assert!(lift > 0 && !blank(&screen, 0));
+            for y in 0..screen.height() - STRIP_H as u32 {
+                for x in 0..screen.width() {
+                    let was = if y + lift < plain.height() {
+                        plain.get_pixel(x, y + lift)[0]
+                    } else {
+                        255
+                    };
+                    assert_eq!(screen.get_pixel(x, y)[0], was, "{w}x{h} at {x},{y}");
+                }
+            }
+            assert!(
+                (screen.height() - STRIP_H as u32..screen.height()).any(|y| !blank(&screen, y))
+            );
+        }
     }
 }

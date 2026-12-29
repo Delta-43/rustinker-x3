@@ -46,7 +46,7 @@ pub fn config<'b>(
     buf: &'b mut [u8; 512],
 ) -> Result<WifiList<'b>, &'static str> {
     read_saved(dev.epd.bus(), &mut dev.sd_cs, buf)
-        .ok_or("no Wi-Fi is saved: open Device, then press Left for Wi-Fi setup")
+        .ok_or("no Wi-Fi is saved: open Device, then Wi-Fi, then Add a network")
 }
 
 /// `config` for callers that hold the bus and chip select separately.

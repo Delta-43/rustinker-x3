@@ -104,7 +104,7 @@ esptool --chip esp32c3 elf2image --flash-mode dio --flash-size 16MB \
   -o rustinker-x3-app1.bin target/riscv32imc-unknown-none-elf/release/fw
 ```
 
-The image is about 1.1 MB, far below the slot size.
+The image is about 1 MB, far below the slot size.
 
 ## 5. Make the boot selector files
 
@@ -153,7 +153,8 @@ esptool --chip esp32c3 --port PORT write-flash 0xe000 otadata-app1.bin
 Each ends with `Hash of data verified.` The first writes the firmware; the second switches
 the boot slot. **If either reports an error, stop** and write down the exact message.
 
-The X3 restarts and shows the Home screen: a "Continue reading" card and four tiles.
+The X3 restarts and shows the Home screen: a "Continue reading" card, a Tokens
+card and four tiles.
 
 ## Go back to the previous firmware
 
@@ -171,7 +172,8 @@ over-the-air update normally writes the other slot, which is `app1`.
 ## Update RustInker-X3
 
 Write the new image to `app1` (step 7, first command only). The card, your articles and
-your pictures stay as they are.
+your pictures stay as they are. To get decks, update the companion too
+([Companion setup](COMPANION_SETUP.md#backups-and-updates)).
 
 ## Locked units
 

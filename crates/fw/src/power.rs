@@ -91,17 +91,16 @@ impl<'d> Power<'d> {
     }
 
     /// Waits about `ms`: a busy delay with a host or just after a press, a
-    /// light sleep otherwise. Returns whether it slept.
-    pub fn nap(&mut self, ms: u32, host: bool) -> bool {
+    /// light sleep otherwise.
+    pub fn nap(&mut self, ms: u32, host: bool) {
         if host || self.idle_us() < AWAKE_US {
             Delay::new().delay_millis(ms);
-            return false;
+            return;
         }
         let timer = TimerWakeupSource::new(Duration::from_millis(SLEEP_MS));
         self.rtc.sleep_light(&[&timer]);
         if let Some(s) = self.stretch.as_mut() {
             s.naps += 1;
         }
-        true
     }
 }

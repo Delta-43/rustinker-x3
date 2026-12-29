@@ -91,6 +91,8 @@
   --color-surface-raised: oklch(0.985 0.006 85);
   --color-surface-feature: oklch(0.93 0.045 82);
   --color-border: oklch(0.845 0.016 85);
+  /* The edge of a field you type in: 3:1 against the page and the field. */
+  --color-border-field: oklch(0.6 0.014 85);
   --color-text: oklch(0.165 0.004 85);
   --color-text-muted: oklch(0.47 0.01 85);
   --color-accent: oklch(0.47 0.095 145);
@@ -113,6 +115,7 @@
     --color-surface-raised: oklch(0.235 0.005 85);
     --color-surface-feature: oklch(0.27 0.03 80);
     --color-border: oklch(0.37 0.008 85);
+    --color-border-field: oklch(0.54 0.01 85);
     --color-text: oklch(0.93 0.012 85);
     --color-text-muted: oklch(0.72 0.013 85);
     --color-accent: oklch(0.72 0.1 145);
@@ -135,6 +138,7 @@
   --color-surface-raised: oklch(0.235 0.005 85);
   --color-surface-feature: oklch(0.27 0.03 80);
   --color-border: oklch(0.37 0.008 85);
+  --color-border-field: oklch(0.54 0.01 85);
   --color-text: oklch(0.93 0.012 85);
   --color-text-muted: oklch(0.72 0.013 85);
   --color-accent: oklch(0.72 0.1 145);

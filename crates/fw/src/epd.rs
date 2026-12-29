@@ -59,7 +59,6 @@ const DEEP_SLEEP_CHECK: u8 = 0xA5;
 /// full and fast banks, 0xA9 for the half bank). Ours were 0x2F/0xAF, which
 /// left a grey speckle on every screen (2026-11-02).
 const CDI_DIFFERENTIAL: u8 = 0x29;
-
 const CDI_ABSOLUTE: u8 = 0xA9;
 const CDI_INTERVAL: u8 = 0x07;
 /// Quiet after a refresh before the panel RAM is written again.
@@ -130,11 +129,9 @@ static FULL: Bank = Bank {
 // Four-grey tokens (ADR 018): CrossPoint's X3 method and banks, MIT, from
 // freeink-sdk `libs/display/FreeInkDisplay/src/lut/Uc8253X3Luts.h` at
 // CrossPlant 98a528f (THIRD_PARTY.md). `HALF` above is byte-identical to
-// their scrub bank. These run with their own CDI values, not ours.
-/// CDI for the grey nudge (`GC`).
-const CDI_GREY: u8 = 0x29;
-/// CDI for the settle (`PRE_BW_MID`) and the scrub (`HALF`).
-const CDI_SETTLE: u8 = 0xA9;
+// their scrub bank. The settle and the scrub run with `CDI_ABSOLUTE`, the
+// nudge with `CDI_DIFFERENTIAL`.
+
 /// Gentle settle with DTM1 == DTM2 == the base frame, leaving the
 /// particles receptive to the weak grey nudge.
 #[rustfmt::skip]
@@ -144,6 +141,16 @@ static PRE_BW_MID: Bank = Bank {
     bw:   lut([0xAA, 0x06, 0x03, 0x06, 0x06, 0x01, 0xA8, 0x04, 0x01, 0x01, 0x00, 0x01]),
     wb:   lut([0x55, 0x06, 0x03, 0x06, 0x06, 0x01, 0x50, 0x04, 0x01, 0x01, 0x00, 0x01]),
     bb:   lut([0x10, 0x06, 0x03, 0x06, 0x06, 0x01, 0x14, 0x04, 0x01, 0x01, 0x00, 0x01]),
+};
+/// `FAST` for a change beside a picture that must not move (ADR 033): pixels
+/// that are the same in both planes get no drive at all, as in `GC`'s
+/// unchanged pair.
+static BESIDE: Bank = Bank {
+    vcom: FAST.vcom,
+    ww: [0; LUT_LEN],
+    bw: FAST.bw,
+    wb: FAST.wb,
+    bb: [0; LUT_LEN],
 };
 /// Grey nudge. (DTM1, DTM2) bit pairs: (1, 1) dark grey (`ww`, weaker),
 /// (0, 1) light grey (`bw`, stronger), (0, 0) unchanged.
@@ -254,8 +261,7 @@ impl<'d> Epd<'d> {
         for (cmd, data) in INIT {
             self.command(*cmd, data)?;
         }
-        self.plane(DTM1, &Pattern::White)?;
-        self.command(DATA_STOP, &[])?;
+        self.old_plane(&Pattern::White)?;
         self.plane(DTM2, &Pattern::White)?;
         self.command(DATA_STOP, &[])?;
         self.powered = false;
@@ -274,59 +280,27 @@ impl<'d> Epd<'d> {
         // The full bank is made for a white old plane (freeink-sdk), so DTM1
         // is white whatever the glass shows. (Keeping the real old plane, or
         // one half-bank pass, did no better on the test unit, 2026-11-02.)
-        self.plane(DTM1, &Pattern::White)?;
-        self.command(DATA_STOP, &[])?;
+        self.old_plane(&Pattern::White)?;
         self.plane(DTM2, next)?;
         t.write_ms = start.elapsed().as_millis();
-        if !self.powered {
-            t.power_on_ms = self.power_on()?;
-        }
+        t.power_on_ms = self.pump_on()?;
         t.refresh_ms[0] = self.refresh()?;
         // Settle pass: old == new with the fast bank (the first differential
         // after a full garbles on the X3 otherwise, freeink-sdk notes).
         self.delay.delay_millis(SETTLE_MS);
-        self.plane(DTM1, next)?;
-        self.command(DATA_STOP, &[])?;
+        self.old_plane(next)?;
         self.load_bank(&FAST, CDI_DIFFERENTIAL)?;
         self.plane(DTM2, next)?;
         t.refresh_ms[1] = self.refresh()?;
-        self.plane(DTM1, next)?;
-        self.command(DATA_STOP, &[])?;
+        self.old_plane(next)?;
         self.staged = true;
         t.total_ms = start.elapsed().as_millis();
         Ok(t)
     }
 
-    /// Fast differential refresh from `prev` (what the glass shows) to `next`.
-    /// With the charge pump off, DTM1 cannot be trusted, so this falls back to
-    /// the absolute "half" bank, as the reference does.
-    pub fn fast(&mut self, prev: &dyn Rows, next: &dyn Rows) -> Result<Timing, Error> {
-        self.scrub()?;
-        let start = Instant::now();
-        let mut t = Timing::default();
-        if self.powered {
-            self.load_bank(&FAST, CDI_DIFFERENTIAL)?;
-            self.plane(DTM1, prev)?;
-            self.command(DATA_STOP, &[])?;
-            self.plane(DTM2, next)?;
-            t.write_ms = start.elapsed().as_millis();
-            t.refresh_ms[0] = self.refresh()?;
-        } else {
-            self.load_bank(&HALF, CDI_ABSOLUTE)?;
-            self.plane(DTM2, next)?;
-            t.write_ms = start.elapsed().as_millis();
-            t.power_on_ms = self.power_on()?;
-            t.refresh_ms[0] = self.refresh()?;
-            self.delay.delay_millis(SETTLE_MS);
-        }
-        t.total_ms = start.elapsed().as_millis();
-        Ok(t)
-    }
-
-    /// Page turn when DTM1 already holds what the glass shows (after `full`
-    /// or a previous `turn`): write only the new page, refresh, then stage it
-    /// as the next turn's old plane. After `power_off` the pump comes back
-    /// on first; with nothing staged it falls back to `fast` from white.
+    /// Page turn: writes only the new page, refreshes, then stages it as the
+    /// next turn's old plane. A full refresh if DTM1 does not hold what the
+    /// glass shows.
     pub fn turn(&mut self, next: &dyn Rows) -> Result<Timing, Error> {
         self.turn_with(next, false)
     }
@@ -340,37 +314,34 @@ impl<'d> Epd<'d> {
     }
 
     fn turn_with(&mut self, next: &dyn Rows, clean: bool) -> Result<Timing, Error> {
-        // With the charge pump off (idle on battery) the next update gets the
-        // strong half bank, as freeink-sdk does on wake: `fast` takes that
-        // path when unpowered.
-        if !self.staged || self.grey || !self.powered {
-            let t = self.fast(&Pattern::White, next)?;
-            if self.staged {
-                self.plane(DTM1, next)?;
-                self.command(DATA_STOP, &[])?;
-            }
-            return Ok(t);
+        if !self.staged || self.grey {
+            return self.full(next);
         }
         let start = Instant::now();
         let mut t = Timing::default();
-        if !self.powered {
-            t.power_on_ms = self.power_on()?;
+        let awake = self.powered;
+        if awake {
+            self.load_bank(&FAST, CDI_DIFFERENTIAL)?;
+        } else {
+            // With the charge pump off (idle) the next update gets the strong
+            // half bank, as freeink-sdk does on wake.
+            self.load_bank(&HALF, CDI_ABSOLUTE)?;
         }
-        self.load_bank(&FAST, CDI_DIFFERENTIAL)?;
         self.plane(DTM2, next)?;
         t.write_ms = start.elapsed().as_millis();
+        t.power_on_ms = self.pump_on()?;
         t.refresh_ms[0] = self.refresh()?;
-        // Clean pass: DTM1 still holds the old frame and DTM2 the new, so a
-        // second refresh repeats the drive on the changed pixels only. No
-        // data is written.
-        if clean {
+        if !awake {
+            self.delay.delay_millis(SETTLE_MS);
+        } else if clean {
+            // DTM1 still holds the old frame and DTM2 the new, so a second
+            // refresh repeats the drive on the changed pixels only.
             t.refresh_ms[1] = self.refresh()?;
         }
         // On screen now; staging the old plane is after the turn the reader
         // sees, but still inside this call.
         t.total_ms = start.elapsed().as_millis();
-        self.plane(DTM1, next)?;
-        self.command(DATA_STOP, &[])?;
+        self.old_plane(next)?;
         Ok(t)
     }
 
@@ -413,7 +384,7 @@ impl<'d> Epd<'d> {
     pub fn grey_base(&mut self, base: &dyn Rows) -> Result<Timing, Error> {
         let mut t = self.full(base)?;
         let start = Instant::now();
-        self.load_bank(&PRE_BW_MID, CDI_SETTLE)?;
+        self.load_bank(&PRE_BW_MID, CDI_ABSOLUTE)?;
         self.refresh()?;
         t.total_ms += start.elapsed().as_millis();
         Ok(t)
@@ -426,21 +397,35 @@ impl<'d> Epd<'d> {
         if high {
             self.plane(DTM2, plane)
         } else {
-            self.plane(DTM1, plane)?;
-            self.command(DATA_STOP, &[])
+            self.old_plane(plane)
         }
     }
 
     /// Grey step 3: the nudge.
     pub fn grey_show(&mut self) -> Result<u64, Error> {
-        self.load_bank(&GC, CDI_GREY)?;
-        if !self.powered {
-            self.power_on()?;
-        }
+        self.load_bank(&GC, CDI_DIFFERENTIAL)?;
+        self.pump_on()?;
         let ms = self.refresh()?;
         self.grey = true;
         self.staged = false;
         Ok(ms)
+    }
+
+    /// Changes part of the screen beside a picture, grey or not, without
+    /// touching the picture: first `beside_old` with what that part shows
+    /// now, then `beside_new`. Both frames are white everywhere else.
+    pub fn beside_old(&mut self, old: &dyn Rows) -> Result<(), Error> {
+        self.staged = false;
+        self.old_plane(old)
+    }
+
+    /// The second half: drives the changed pixels twice, as `turn_clean`
+    /// does. The next whole-screen update still scrubs the greys.
+    pub fn beside_new(&mut self, new: &dyn Rows) -> Result<u64, Error> {
+        self.load_bank(&BESIDE, CDI_DIFFERENTIAL)?;
+        self.plane(DTM2, new)?;
+        self.pump_on()?;
+        Ok(self.refresh()? + self.refresh()?)
     }
 
     /// After a grey picture: both planes white and the scrub bank, so the
@@ -450,14 +435,11 @@ impl<'d> Epd<'d> {
             return Ok(());
         }
         self.grey = false;
-        self.plane(DTM1, &Pattern::White)?;
-        self.command(DATA_STOP, &[])?;
+        self.old_plane(&Pattern::White)?;
         self.plane(DTM2, &Pattern::White)?;
         self.command(DATA_STOP, &[])?;
-        self.load_bank(&HALF, CDI_SETTLE)?;
-        if !self.powered {
-            self.power_on()?;
-        }
+        self.load_bank(&HALF, CDI_ABSOLUTE)?;
+        self.pump_on()?;
         self.refresh()?;
         self.staged = false;
         Ok(())
@@ -485,7 +467,11 @@ impl<'d> Epd<'d> {
         self.command(DEEP_SLEEP, &[DEEP_SLEEP_CHECK])
     }
 
-    fn power_on(&mut self) -> Result<u64, Error> {
+    /// The charge pump on, if it is not. Returns how long that took.
+    fn pump_on(&mut self) -> Result<u64, Error> {
+        if self.powered {
+            return Ok(0);
+        }
         self.command(POWER_ON, &[])?;
         let ms = self.wait()?;
         self.powered = true;
@@ -525,6 +511,12 @@ impl<'d> Epd<'d> {
         r.map_err(|_| Error::Spi)
     }
 
+    /// The plane that holds what the glass shows now.
+    fn old_plane(&mut self, rows: &dyn Rows) -> Result<(), Error> {
+        self.plane(DTM1, rows)?;
+        self.command(DATA_STOP, &[])
+    }
+
     fn command(&mut self, cmd: u8, data: &[u8]) -> Result<(), Error> {
         self.dc.set_low();
         self.cs.set_low();
@@ -542,15 +534,13 @@ impl<'d> Epd<'d> {
     /// the rise. Returns the elapsed milliseconds.
     fn wait(&mut self) -> Result<u64, Error> {
         let start = Instant::now();
-        // The buttons are read while the panel works, so a press made
-        // during a refresh is not lost (crate::buttons keeps one).
-        crate::buttons::wait_begin();
         while self.busy.is_high() {
             if start.elapsed() > Duration::from_secs(1) {
                 return Err(Error::NeverAsserted);
             }
         }
         while self.busy.is_low() {
+            // A press made during a refresh is kept for the next screen.
             crate::buttons::wait_poll();
             if start.elapsed() > Duration::from_secs(30) {
                 return Err(Error::TimedOut);

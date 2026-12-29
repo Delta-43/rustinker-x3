@@ -66,7 +66,7 @@ Each press restarts the chip (reset reason `ChipPowerOn`); firmware cannot read 
   0.31 s; a reader page turn about 0.41–0.43 s from key press to page.
 - **Four greys** take three passes: a black-and-white base, a settle bank, then one
   plane for dark grey and one for light grey and a short nudge. A grey picture takes
-  about 5 s.
+  about 4 to 5 s.
 - **Retention:** hours with the charge pump on under a still image leave a ghost that
   single refreshes do not clear; six black/white full refreshes do. RustInker-X3 turns
   the pump off after 3 s idle, and **Clean screen** runs the six cycles.

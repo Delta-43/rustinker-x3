@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod deck;
 pub mod http;
 pub mod lines;
 pub mod payload;

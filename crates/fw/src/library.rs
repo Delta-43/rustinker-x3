@@ -1,10 +1,16 @@
 //! The article library: a list of the articles in `/X3/DATA`,
 //! newest first, and the reader on the chosen one. The reading position is
 //! saved to the card when the article is left.
-use crate::{Device, Text, home::Bar, page_loop, sd, serial::Out};
+use crate::{
+    Device,
+    home::Bar,
+    reader::{Text, page_loop},
+    sd,
+    serial::Out,
+};
 use core::fmt::Write;
 use x3_core::{
-    buttons::{Button, Debouncer, decode},
+    buttons::{Button, roll},
     fat::FatStore,
     library::{MAX_ITEMS, Progress, Shelf, truncate},
     reader::{FRAME_LEN, Frame, Style},
@@ -26,6 +32,16 @@ struct Titles {
 }
 
 impl Titles {
+    fn new() -> Self {
+        Self {
+            bytes: [[0; TITLE_MAX]; MAX_ITEMS],
+            lens: [0; MAX_ITEMS],
+            text_len: [0; MAX_ITEMS],
+            progress: [Progress::New; MAX_ITEMS],
+            summary: [false; MAX_ITEMS],
+        }
+    }
+
     fn get(&self, i: usize) -> &str {
         core::str::from_utf8(&self.bytes[i][..self.lens[i]]).unwrap_or("?")
     }
@@ -114,7 +130,6 @@ pub struct Summary {
     /// The card answered and `/X3/DATA` opened.
     pub card: bool,
     pub articles: usize,
-    pub unread: usize,
     /// The article you were last reading: started, not finished, newest save.
     pub hero: Option<Hero>,
 }
@@ -143,13 +158,7 @@ fn last_read(shelf: &Shelf, titles: &Titles) -> Option<usize> {
 
 pub fn summary(dev: &mut Device<'_>) -> Summary {
     let mut shelf = Shelf::default();
-    let mut titles = Titles {
-        bytes: [[0; TITLE_MAX]; MAX_ITEMS],
-        lens: [0; MAX_ITEMS],
-        text_len: [0; MAX_ITEMS],
-        progress: [Progress::New; MAX_ITEMS],
-        summary: [false; MAX_ITEMS],
-    };
+    let mut titles = Titles::new();
     if sd::with_data(dev.epd.bus(), &mut dev.sd_cs, |s| {
         scan(s, &mut shelf, &mut titles)
     })
@@ -162,9 +171,6 @@ pub fn summary(dev: &mut Device<'_>) -> Summary {
         articles: shelf.len(),
         ..Summary::default()
     };
-    out.unread = (0..out.articles)
-        .filter(|&i| titles.progress[i] == Progress::New)
-        .count();
     if let Some(i) = last_read(&shelf, &titles)
         && let Progress::Percent(percent) = titles.progress[i]
     {
@@ -198,25 +204,20 @@ where
 {
     storage::verify(store, r).map_err(|_| "article failed its checks")?;
     let h = header(store, r)?;
-    if h.text_len as usize > x3_core::text::MAX_TEXT {
+    if h.text_len as usize > x3_core::reader::MAX_TEXT {
         return Err("article text too long");
     }
-    Ok(Text::Card {
+    Ok(Text {
         key: r.payload_key(),
         start: 28 + h.title_len as usize + h.url_len as usize,
         len: h.text_len as usize,
     })
 }
 
+#[inline(never)] // owns a frame
 pub fn run(dev: &mut Device<'_>, out: &mut Out<'_>, style: &Style<'_>, bar: &Bar, open: Open) {
     let mut shelf = Shelf::default();
-    let mut titles = Titles {
-        bytes: [[0; TITLE_MAX]; MAX_ITEMS],
-        lens: [0; MAX_ITEMS],
-        text_len: [0; MAX_ITEMS],
-        progress: [Progress::New; MAX_ITEMS],
-        summary: [false; MAX_ITEMS],
-    };
+    let mut titles = Titles::new();
     if let Err(e) = sd::with_data(dev.epd.bus(), &mut dev.sd_cs, |s| {
         scan(s, &mut shelf, &mut titles)
     }) {
@@ -246,7 +247,6 @@ pub fn run(dev: &mut Device<'_>, out: &mut Out<'_>, style: &Style<'_>, bar: &Bar
         auto_open = true;
     }
     let mut full = true;
-    let mut debounce = Debouncer::default();
     loop {
         let choice = if core::mem::take(&mut auto_open) {
             from_home = true;
@@ -266,48 +266,24 @@ pub fn run(dev: &mut Device<'_>, out: &mut Out<'_>, style: &Style<'_>, bar: &Bar
                 &titles.progress[..count],
                 selected,
             );
-            // The controller may have gone to deep sleep while idle.
-            if !crate::ensure_epd(dev, out) {
-                return;
-            }
-            crate::capture::send(out, "bw", &frame);
-            let r = if full {
-                dev.epd.change(&frame)
-            } else {
-                dev.epd.turn_clean(&frame)
-            };
-            if r.is_err() {
-                let _ = writeln!(out, "library: display {r:?}");
+            if !crate::home::show(dev, out, &frame, full) {
                 return;
             }
             full = false;
             loop {
-                if out.read_byte().is_some() {
-                    break None;
-                }
-                let s = dev.buttons.sample();
-                let down = decode(s.bottom, s.side, s.power_pressed);
-                if down.is_some() {
-                    dev.power.activity();
-                }
-                let pressed = debounce.feed(down);
-                if pressed.is_some() {
-                    dev.power.activity();
-                }
-                match pressed {
-                    Some(Button::Down | Button::Right) if selected + 1 < count => {
-                        selected += 1;
+                match dev.next_key(out) {
+                    Some(Button::Down | Button::Right) if count > 1 => {
+                        selected = roll(selected, count, true);
                         break Some(false);
                     }
-                    Some(Button::Up | Button::Left) if selected > 0 => {
-                        selected -= 1;
+                    Some(Button::Up | Button::Left) if count > 1 => {
+                        selected = roll(selected, count, false);
                         break Some(false);
                     }
                     Some(Button::Confirm) if count > 0 => break Some(true),
-                    Some(Button::Back) => break None,
+                    Some(Button::Back) | None => break None,
                     _ => {}
                 }
-                dev.nap(out, 20);
             }
         };
         match choice {

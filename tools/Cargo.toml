@@ -10,5 +10,5 @@ rust-version.workspace = true
 x3-core.workspace = true
 image.workspace = true
 x3-proto.workspace = true
-fontdue = { version = "=0.9.4", default-features = false, features = ["std"] }
-sha2 = { version = "=0.11.1" }
+fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
+sha2 = { version = "=0.11.3" }

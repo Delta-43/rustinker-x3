@@ -173,7 +173,7 @@ impl Fetcher {
         }
         let bytes = crate::upstream::bounded(response, PAGE_CAP)
             .await
-            .map_err(|_| unreadable)?;
+            .map_err(|e| if e.0 == 502 { e } else { unreadable })?;
         let body = decode(&bytes, &content_type);
         tokio::task::spawn_blocking(move || {
             if html {

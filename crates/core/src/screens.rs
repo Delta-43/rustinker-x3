@@ -94,6 +94,10 @@ pub struct HomeInfo<'a> {
     /// The card answered.
     pub card: bool,
     pub articles: usize,
+    pub decks: usize,
+    /// Tokens in the decks and single ones.
+    pub tokens: usize,
+    /// The owner's own images.
     pub pictures: usize,
     /// The last good Receive, local time.
     pub last_receive: Option<DateTime>,
@@ -121,8 +125,8 @@ fn receive_caption(last: Option<DateTime>, today: Option<(u16, u8, u8)>) -> Text
     t
 }
 
-/// Home: the card for the article you were reading and four tiles.
-/// `selected` 0 is the card, 1–4 the tiles.
+/// Home: the card for the article you were reading, the Tokens card and four
+/// tiles. `selected` 0 and 1 are the cards, 2–5 the tiles.
 pub fn home(
     frame: &mut Frame<'_>,
     style: &Style<'_>,
@@ -144,6 +148,18 @@ pub fn home(
         0 => write!(pics, "None yet"),
         n => write!(pics, "{n} saved"),
     };
+    let mut toks = Text::<40>::default();
+    let _ = match (info.decks, info.tokens) {
+        _ if !info.card => write!(toks, "No card"),
+        (_, 0) => write!(toks, "None yet"),
+        (0, n) => write!(toks, "{n} token{}", plural(n)),
+        (d, n) => write!(toks, "{d} deck{}, {n} token{}", plural(d), plural(n)),
+    };
+    let tokens = Tile {
+        icon: Icon::Token,
+        label: "Tokens",
+        caption: toks.as_str(),
+    };
     let rx = receive_caption(info.last_receive, info.today);
     let mut battery = Text::<24>::default();
     let _ = write!(battery, "Battery {}%", info.battery);
@@ -154,7 +170,7 @@ pub fn home(
             caption: lib.as_str(),
         },
         Tile {
-            icon: Icon::Token,
+            icon: Icon::Picture,
             label: "Pictures",
             caption: pics.as_str(),
         },
@@ -171,7 +187,7 @@ pub fn home(
     ];
     let mut read = Text::<24>::default();
     let hero = info.hero.map(|h| {
-        let _ = write!(read, "{}% read", h.percent);
+        let _ = write!(read, "{}%", h.percent);
         Hero {
             title: h.title,
             caption: read.as_str(),
@@ -183,9 +199,10 @@ pub fn home(
         style,
         st,
         hero.as_ref(),
+        &tokens,
         &tiles,
         selected,
-        Keys::HOME,
+        Keys::ALL,
     );
 }
 
@@ -279,8 +296,112 @@ pub fn pictures(
         "Pictures",
         &rows[..n],
         selected,
-        "No pictures on the card yet.\n\nSend a token or an image from the web page or a Shortcut, then choose Receive on Home.",
+        "No pictures on the card yet.\n\nSend an image from the web page or a Shortcut, then choose Receive on Home.",
         list_keys(n),
+    );
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// One deck on the Tokens screen. The single tokens are the last "deck".
+#[derive(Debug, Clone, Copy)]
+pub struct DeckInfo<'a> {
+    pub name: &'a str,
+    pub tokens: usize,
+    /// Where it came from: "Moxfield", "Archidekt" or "sent one by one".
+    pub source: &'a str,
+}
+
+/// The Tokens screen: which deck, which of its tokens.
+#[derive(Debug, Clone, Copy)]
+pub struct TokensInfo<'a> {
+    pub deck: usize,
+    pub decks: usize,
+    /// Before, this one, after.
+    pub around: [Option<DeckInfo<'a>>; 3],
+    /// 0 to `tokens`; the last place is "Reset counts".
+    pub at: usize,
+    pub places: [gui::Place; 3],
+    pub name: &'a str,
+    /// "3/3" and the like. May be empty.
+    pub note: &'a str,
+}
+
+pub fn tokens(frame: &mut Frame<'_>, style: &Style<'_>, st: &Status<'_>, t: &TokensInfo<'_>) {
+    let mut note = Text::<24>::default();
+    let _ = write!(note, "Deck {} of {}", t.deck + 1, t.decks);
+    let mut captions = [const {
+        Text::<48> {
+            bytes: [0; 48],
+            len: 0,
+        }
+    }; 3];
+    for (c, d) in captions.iter_mut().zip(&t.around) {
+        if let Some(d) = d {
+            let _ = write!(c, "{} token{}, {}", d.tokens, plural(d.tokens), d.source);
+        }
+    }
+    let mut decks = [None; 3];
+    for (i, d) in t.around.iter().enumerate() {
+        decks[i] = d.map(|d| gui::DeckCard {
+            name: d.name,
+            caption: captions[i].as_str(),
+        });
+    }
+    let of = t.around[1].map_or(0, |d| d.tokens);
+    let mut title = Text::<72>::default();
+    let mut caption = Text::<24>::default();
+    if t.at < of {
+        let gap = if t.note.is_empty() { "" } else { "  " };
+        let _ = write!(title, "{}{gap}{}", t.name, t.note);
+        let _ = write!(caption, "{} of {of}", t.at + 1);
+    } else {
+        let _ = write!(title, "Reset counts");
+        let _ = write!(caption, "The whole deck");
+    }
+    let c = gui::Carousel {
+        note: note.as_str(),
+        decks,
+        places: t.places,
+        title: title.as_str(),
+        caption: caption.as_str(),
+    };
+    // The decks at the edges show that the side keys move them.
+    let keys = Keys {
+        side: false,
+        ..Keys::ALL
+    };
+    gui::carousel(frame, style, st, &c, keys);
+}
+
+/// The Tokens screen with nothing on the card.
+pub fn no_tokens(frame: &mut Frame<'_>, style: &Style<'_>, st: &Status<'_>) {
+    gui::message(
+        frame,
+        style,
+        st,
+        "Tokens",
+        "No tokens on the card yet.\n\nOn the web page, open Tokens and add a deck from Moxfield or Archidekt. Then choose Receive on Home.",
+        Keys::BACK,
+    );
+}
+
+/// The question before a deck's counts go back to the start.
+pub fn reset_counts(frame: &mut Frame<'_>, style: &Style<'_>, st: &Status<'_>, deck: &str) {
+    let mut body = Text::<320>::default();
+    let _ = write!(
+        body,
+        "Every token in {deck} goes back to one in play and no counters.\n\nConfirm resets. Back cancels."
+    );
+    gui::message(
+        frame,
+        style,
+        st,
+        "Reset counts?",
+        body.as_str(),
+        BACK_CONFIRM,
     );
 }
 
@@ -325,7 +446,7 @@ pub fn device(
     let mut storage = Text::<48>::default();
     let _ = write!(
         storage,
-        "{} \u{b7} {} pictures",
+        "{} \u{b7} {} tokens and pictures",
         articles(info.articles).as_str(),
         info.pictures
     );
@@ -427,11 +548,17 @@ pub fn storage(
     style: &Style<'_>,
     st: &Status<'_>,
     articles: usize,
+    tokens: usize,
     pictures: usize,
 ) {
     let a: Text<12> = number(articles);
+    let t: Text<12> = number(tokens);
     let p: Text<12> = number(pictures);
-    let items = [("Articles", a.as_str()), ("Pictures", p.as_str())];
+    let items = [
+        ("Articles", a.as_str()),
+        ("Tokens", t.as_str()),
+        ("Pictures", p.as_str()),
+    ];
     gui::pairs_action(
         frame,
         style,
@@ -455,12 +582,13 @@ pub fn delete_everything(
     style: &Style<'_>,
     st: &Status<'_>,
     articles: usize,
+    tokens: usize,
     pictures: usize,
 ) {
-    let mut body = Text::<320>::default();
+    let mut body = Text::<400>::default();
     let _ = write!(
         body,
-        "This deletes all {articles} articles and {pictures} pictures on the card, and your reading places.\n\nSaved Wi-Fi and the server settings stay. The companion does not send them again.\n\nConfirm deletes. Back cancels."
+        "This deletes every article ({articles}), token ({tokens}) and picture ({pictures}) on the card, and your reading places.\n\nSaved Wi-Fi and the server settings stay. Decks come back at the next Receive unless you remove them on the web page.\n\nConfirm deletes. Back cancels."
     );
     gui::message(
         frame,
@@ -481,6 +609,7 @@ pub struct AboutInfo<'a> {
     /// Local time, `None` if the clock is not set.
     pub clock: Option<DateTime>,
     pub articles: usize,
+    pub tokens: usize,
     pub pictures: usize,
     /// Stack never touched since boot, in bytes.
     pub stack_free: usize,
@@ -503,20 +632,18 @@ pub fn about(frame: &mut Frame<'_>, style: &Style<'_>, st: &Status<'_>, info: &A
         ),
         None => write!(clock, "not set"),
     };
-    let mut stored = Text::<48>::default();
-    let _ = write!(
-        stored,
-        "{} \u{b7} {} pictures",
-        articles(info.articles).as_str(),
-        info.pictures
-    );
+    let articles: Text<12> = number(info.articles);
+    let tokens: Text<12> = number(info.tokens);
+    let pictures: Text<12> = number(info.pictures);
     let mut headroom = Text::<16>::default();
     let _ = write!(headroom, "{} KB", info.stack_free / 1024);
     let items = [
         ("Firmware", info.firmware),
         ("Battery", battery.as_str()),
         ("Clock", clock.as_str()),
-        ("Stored", stored.as_str()),
+        ("Articles", articles.as_str()),
+        ("Tokens", tokens.as_str()),
+        ("Pictures", pictures.as_str()),
         ("Stack free", headroom.as_str()),
     ];
     gui::pairs(frame, style, st, "About this device", &items, Keys::BACK);
@@ -541,7 +668,7 @@ pub fn no_card(frame: &mut Frame<'_>, style: &Style<'_>, st: &Status<'_>) {
         style,
         st,
         "No card",
-        "Insert the microSD card. Your articles and pictures are on it.\n\nPress any key.",
+        "Insert the microSD card. Your articles, tokens and pictures are on it.\n\nPress any key.",
         Keys::BACK,
     );
 }
@@ -568,6 +695,9 @@ pub struct ReceiveDone<'a> {
     pub new: usize,
     pub deleted: usize,
     pub rejected: usize,
+    /// Deck tokens fetched, and those still to fetch.
+    pub deck_tokens: usize,
+    pub deck_left: usize,
     /// Tokens and articles removed to make room.
     pub made_room: usize,
     /// The Wi-Fi network that joined.
@@ -590,14 +720,33 @@ pub fn receive_done(
     let deleted: Text<12> = number(r.deleted);
     let room: Text<12> = number(r.made_room);
     let rejected: Text<12> = number(r.rejected);
-    let mut items = [("", ""); 9];
+    let deck: Text<12> = number(r.deck_tokens);
+    let extra = [
+        r.deck_tokens,
+        r.deck_left,
+        r.deleted,
+        r.made_room,
+        r.rejected,
+    ]
+    .iter()
+    .filter(|&&n| n > 0)
+    .count();
+    let mut items = [("", ""); 11];
     let mut n = 0;
     let mut push = |k: &'static str, v| {
         items[n] = (k, v);
         n += 1;
     };
     push("New", new.as_str());
-    push("Deleted", deleted.as_str());
+    if r.deck_tokens > 0 {
+        push("Deck tokens", deck.as_str());
+    }
+    if r.deck_left > 0 {
+        push("Decks", "Receive again to finish");
+    }
+    if r.deleted > 0 {
+        push("Deleted", deleted.as_str());
+    }
     if r.made_room > 0 {
         push("Removed for room", room.as_str());
     }
@@ -607,7 +756,8 @@ pub fn receive_done(
     push("Wi-Fi", r.network);
     push("Route", r.route);
     push("Took", r.took);
-    if let Some(used) = r.charge_used {
+    // Ten rows fit.
+    if let Some(used) = r.charge_used.filter(|_| extra < 5) {
         push("Charge used", used);
     }
     push("Battery", r.battery);

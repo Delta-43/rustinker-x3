@@ -8,96 +8,69 @@ use crate::{Device, home, library, sd, serial::Out, tokens, wifi};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use x3_core::{
-    buttons::{Button, Debouncer, decode},
+    buttons::Button,
     gui::Keys,
     screens::{self, DeviceInfo, WifiSummary},
 };
 
-/// Waits for the next key press. `None` if a serial command arrived first:
-/// the caller leaves, so the command loop can run it.
-pub(crate) fn next_key(dev: &mut Device<'_>, out: &mut Out<'_>) -> Option<Button> {
-    let mut debounce = Debouncer::default();
-    loop {
-        if out.read_byte().is_some() {
-            return None;
-        }
-        let s = dev.buttons.sample();
-        let down = decode(s.bottom, s.side, s.power_pressed);
-        if down.is_some() {
-            dev.power.activity();
-        }
-        if let Some(b) = debounce.feed(down) {
-            return Some(b);
-        }
-        dev.nap(out, 20);
-    }
-}
-
-/// Waits for any key (or a serial command).
-pub(crate) fn wait_key(dev: &mut Device<'_>, out: &mut Out<'_>) {
-    let _ = next_key(dev, out);
-}
-
-/// Moves the selection for list screens. Returns whether it moved.
+/// Moves the selection for list screens, rolling over at the ends. Returns whether it moved.
 fn step(selected: &mut usize, len: usize, key: Button) -> bool {
-    match key {
-        Button::Down | Button::Right if *selected + 1 < len => *selected += 1,
-        Button::Up | Button::Left if *selected > 0 => *selected -= 1,
+    let forward = match key {
+        Button::Down | Button::Right => true,
+        Button::Up | Button::Left => false,
         _ => return false,
-    }
-    true
+    };
+    let next = x3_core::buttons::roll(*selected, len, forward);
+    core::mem::replace(selected, next) != next
 }
 
 /// The Device menu. Back returns to Home.
 pub async fn device(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
     let mut selected = 0usize;
-    let mut full = true;
+    // Once for what the rows say, and again after each screen under it.
     loop {
         let mut pin = [0u8; 64];
         let (saved, chosen) = wifi_summary(dev, &mut pin);
-        let summary = library::summary(dev);
+        let counts = tokens::count(dev);
         let info = DeviceInfo {
             wifi: match chosen {
                 Some(name) => WifiSummary::Chosen(name),
                 None => WifiSummary::Automatic(saved),
             },
-            articles: summary.articles,
-            pictures: tokens::count(dev),
+            articles: library::summary(dev).articles,
+            pictures: counts.tokens + counts.pictures,
             firmware: env!("CARGO_PKG_VERSION"),
             battery: bar.battery(),
         };
-        home::draw(dev, out, full, |f, style| {
-            screens::device(f, style, &bar.status(), &info, selected);
-        });
-        full = false;
-        let Some(key) = next_key(dev, out) else {
-            return;
-        };
-        if step(&mut selected, screens::DEVICE_ROWS, key) {
-            continue;
-        }
-        match key {
-            Button::Back => return,
-            Button::Confirm => {
-                match selected {
-                    0 => wifi_screen(dev, out, bar).await,
-                    1 => storage(dev, out, bar),
-                    2 => {
-                        if crate::ensure_epd(dev, out) {
-                            let r = dev.epd.clean(6);
-                            let _ = writeln!(out, "clean: {r:?}");
-                        }
-                    }
-                    3 => home::about(dev, out, bar),
-                    _ => {
-                        if home::confirm_switch(dev, out, bar) {
-                            crate::switch_firmware(dev, out);
-                        }
-                    }
+        let mut full = true;
+        loop {
+            home::draw(dev, out, full, &|f, style| {
+                screens::device(f, style, &bar.status(), &info, selected);
+            });
+            full = false;
+            match dev.next_key(out) {
+                None | Some(Button::Back) => return,
+                Some(Button::Confirm) => break,
+                Some(key) => {
+                    step(&mut selected, screens::DEVICE_ROWS, key);
                 }
-                full = true;
             }
-            _ => {}
+        }
+        match selected {
+            0 => wifi_screen(dev, out, bar).await,
+            1 => storage(dev, out, bar),
+            2 => {
+                if crate::ensure_epd(dev, out) {
+                    let r = dev.epd.clean(6);
+                    let _ = writeln!(out, "clean: {r:?}");
+                }
+            }
+            3 => home::about(dev, out, bar),
+            _ => {
+                if home::confirm_switch(dev, out, bar) {
+                    crate::switch_firmware(dev, out);
+                }
+            }
         }
     }
 }
@@ -136,12 +109,12 @@ async fn wifi_screen(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
             let pick = chosen
                 .as_deref()
                 .and_then(|c| names.iter().position(|n| n == c));
-            home::draw(dev, out, full, |f, style| {
+            home::draw(dev, out, full, &|f, style| {
                 screens::wifi(f, style, &bar.status(), &refs, pick, selected);
             });
         }
         full = false;
-        let Some(key) = next_key(dev, out) else {
+        let Some(key) = dev.next_key(out) else {
             return;
         };
         if step(&mut selected, len, key) {
@@ -173,7 +146,7 @@ async fn wifi_screen(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
                         &format!("{e}.\n\nCheck the card, then try again."),
                         Keys::BACK,
                     );
-                    let _ = next_key(dev, out);
+                    let _ = dev.next_key(out);
                     full = true;
                 } else if let Some(name) = pick {
                     // Prove it: join that network now and say how it went.
@@ -201,7 +174,7 @@ async fn wifi_screen(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
                         ),
                     };
                     home::message(dev, out, bar, title, &body, Keys::BACK);
-                    let _ = next_key(dev, out);
+                    let _ = dev.next_key(out);
                     full = true;
                 }
             }
@@ -215,30 +188,37 @@ async fn wifi_screen(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
 fn storage(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
     let summary = library::summary(dev);
     let tokens = tokens::count(dev);
-    home::draw(dev, out, true, |f, style| {
-        screens::storage(f, style, &bar.status(), summary.articles, tokens);
+    home::draw(dev, out, true, &|f, style| {
+        screens::storage(
+            f,
+            style,
+            &bar.status(),
+            summary.articles,
+            tokens.tokens,
+            tokens.pictures,
+        );
     });
-    loop {
-        match next_key(dev, out) {
-            None | Some(Button::Back) => return,
-            Some(Button::Confirm) => break,
-            _ => {}
-        }
+    if !dev.confirmed(out) {
+        return;
     }
-    home::draw(dev, out, true, |f, style| {
-        screens::delete_everything(f, style, &bar.status(), summary.articles, tokens);
+    home::draw(dev, out, true, &|f, style| {
+        screens::delete_everything(
+            f,
+            style,
+            &bar.status(),
+            summary.articles,
+            tokens.tokens,
+            tokens.pictures,
+        );
     });
-    loop {
-        match next_key(dev, out) {
-            None | Some(Button::Back) => return,
-            Some(Button::Confirm) => break,
-            _ => {}
-        }
+    if !dev.confirmed(out) {
+        return;
     }
     home::message(dev, out, bar, "Deleting", "Deleting\u{2026}", Keys::NONE);
     let r = sd::with_data(dev.epd.bus(), &mut dev.sd_cs, |store| {
         x3_core::receive::wipe(store).map_err(|_| "the card stopped answering")
-    });
+    })
+    .and_then(|done| crate::decks::wipe(dev, out).map(|()| done));
     let (title, body) = match r {
         Ok(done) => {
             let _ = writeln!(
@@ -248,7 +228,7 @@ fn storage(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
             );
             (
                 "Deleted",
-                String::from("The card holds no articles or pictures now."),
+                String::from("The card holds no articles, tokens or pictures now."),
             )
         }
         Err(e) => {
@@ -260,5 +240,5 @@ fn storage(dev: &mut Device<'_>, out: &mut Out<'_>, bar: &home::Bar) {
         }
     };
     home::message(dev, out, bar, title, &body, Keys::BACK);
-    let _ = next_key(dev, out);
+    let _ = dev.next_key(out);
 }

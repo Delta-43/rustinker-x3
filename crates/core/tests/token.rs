@@ -1,8 +1,11 @@
 use x3_core::{
     Error, bitmap,
     reader::{FRAME_LEN, Frame, HEIGHT, WIDTH},
-    token::{BASE, Decoder, HEADER_LEN, HIGH, LOW, MONO},
+    token::{BASE, Decoder, HEADER_LEN, HIGH, LOW},
 };
+
+/// Black and dark grey as ink.
+const MONO: u8 = 0b0011;
 use x3_proto::payload::{TokenHeader, crc32};
 
 /// A token whose level at (x, y) is `f(x, y)`.

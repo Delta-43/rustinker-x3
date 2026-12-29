@@ -273,7 +273,7 @@ pub const DONE: &str = "<!doctype html><meta charset=utf-8><meta name=viewport c
 <h1>Saved</h1><p>The X3 is joining the network now. Look at its screen for the result.</p>";
 
 /// Characters for the hotspot password: no 0/o, 1/l/i, which are hard to read
-/// off a screen. 32 symbols, so 5 bits per character.
+/// off a screen. 31 of them; one is there twice, so 5 bits pick a character.
 const ALPHABET: &[u8; 32] = b"23456789abcdefghjkmnpqrstuvwxyz2";
 pub const PASSWORD_LEN: usize = 10;
 

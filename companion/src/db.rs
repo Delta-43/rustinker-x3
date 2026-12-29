@@ -127,7 +127,7 @@ impl Database {
         let c = Connection::open(path)?;
         c.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if !matches!(version, 0..=5) {
+        if !matches!(version, 0..=6) {
             return Err(Error(503, "unsupported_database"));
         }
 
@@ -170,6 +170,13 @@ impl Database {
             )?;
             trim(&tx)?;
             tx.execute_batch("PRAGMA user_version=5")?;
+            tx.commit()?;
+        }
+        // Version 6 adds decks of tokens (ADR 034).
+        if version < 6 {
+            let tx = c.unchecked_transaction()?;
+            tx.execute_batch(crate::decks::SCHEMA)?;
+            tx.execute_batch("PRAGMA user_version=6")?;
             tx.commit()?;
         }
         if quota < 65536 {
@@ -690,6 +697,24 @@ impl Database {
                 x3_proto::payload::Article::decode(&b).map_err(|_| Error(422, "invalid_backup"))?;
             }
             count += 1;
+        }
+        // Backups made before version 6 have no decks.
+        let decks: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='deck_pictures')",
+            [],
+            |r| r.get(0),
+        )?;
+        if decks {
+            let mut q = c.prepare("SELECT payload,sha256 FROM deck_pictures")?;
+            for row in q.query_map([], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (b, h) = row?;
+                if hash(&b) != h || x3_proto::payload::TokenHeader::payload(&b).is_err() {
+                    return Err(Error(422, "invalid_backup"));
+                }
+                count += 1;
+            }
         }
         Ok(count)
     }

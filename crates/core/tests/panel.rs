@@ -67,15 +67,7 @@ fn corners_marks_raw_origin_msb_first() {
 }
 
 #[test]
-fn blocks_move_and_wrap() {
-    assert!(Pattern::Block(0).black(0, 216));
-    assert!(!Pattern::Block(0).black(96, 216));
-    assert!(Pattern::Block(1).black(96, 311));
-    assert!(!Pattern::Block(1).black(96, 312));
-    assert_eq!(
-        Pattern::Block(8).black(0, 250),
-        Pattern::Block(0).black(0, 250)
-    );
+fn names() {
     assert_eq!(Pattern::parse(b"checker"), Some(Pattern::Checker));
     assert_eq!(Pattern::parse(b"nope"), None);
 }

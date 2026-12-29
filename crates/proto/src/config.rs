@@ -1,44 +1,12 @@
 //! SD configuration. Secret-bearing types deliberately do not implement Debug.
-use crate::{Error, Result, number, text};
-fn pair<'a>(bytes: &'a [u8], first: &str, second: &str) -> Result<(&'a str, &'a str)> {
-    if bytes.len() > 512 {
-        return Err(Error::TooLarge);
-    }
-    let s = text(bytes)?;
-    if !s.ends_with('\n') {
-        return Err(Error::Truncated);
-    }
-    if s.chars().any(|c| c.is_control() && c != '\n') {
-        return Err(Error::Invalid);
-    }
-    let mut a = None;
-    let mut b = None;
-    for line in s.split_terminator('\n') {
-        let (k, v) = line.split_once('=').ok_or(Error::Invalid)?;
-        if k == first && a.is_none() {
-            a = Some(v);
-        } else if k == second && b.is_none() {
-            b = Some(v);
-        } else {
-            return Err(Error::Invalid);
-        }
-    }
-    Ok((a.ok_or(Error::Invalid)?, b.ok_or(Error::Invalid)?))
-}
+use crate::{Error, Result, Writer, number, text};
+
 #[derive(Clone, Copy)]
 pub struct Wifi<'a> {
     pub ssid: &'a str,
     pub psk: &'a str,
 }
-impl<'a> Wifi<'a> {
-    pub fn parse(bytes: &'a [u8]) -> Result<Self> {
-        let (ssid, psk) = pair(bytes, "ssid", "psk")?;
-        if !(1..=32).contains(&ssid.len()) || !(8..=63).contains(&psk.len()) {
-            return Err(Error::Invalid);
-        }
-        Ok(Self { ssid, psk })
-    }
-}
+
 /// How many networks `WIFI.CFG` keeps (ADR 025).
 pub const MAX_NETWORKS: usize = 4;
 
@@ -118,7 +86,7 @@ pub fn save_network(
     }
     let kept = existing.map_or(0, |l| l.iter().filter(|w| w.ssid != ssid).count());
     let skip = (kept + 1).saturating_sub(MAX_NETWORKS);
-    let mut w = Cursor { bytes: out, len: 0 };
+    let mut w = Writer { bytes: out, len: 0 };
     let others = existing
         .into_iter()
         .flat_map(|l| l.iter())
@@ -161,19 +129,6 @@ pub fn write_chosen_network(ssid: &str, out: &mut [u8; 64]) -> Result<usize> {
     Ok(n)
 }
 
-struct Cursor<'b> {
-    bytes: &'b mut [u8; 512],
-    len: usize,
-}
-impl core::fmt::Write for Cursor<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len.checked_add(s.len()).ok_or(core::fmt::Error)?;
-        let dst = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-        dst.copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Address {
     pub ip: [u8; 4],

@@ -61,6 +61,7 @@ pub enum Step {
     Jobs,
     Payload,
     Ack,
+    Decks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,14 +459,9 @@ impl Default for Report {
     }
 }
 
-fn digest(hex: &str) -> Result<[u8; 32], proto::Error> {
-    proto::hash(hex)?;
+pub(crate) fn digest(hex: &str) -> Result<[u8; 32], proto::Error> {
     let mut out = [0u8; 32];
-    let b = hex.as_bytes();
-    let nibble = |c: u8| if c <= b'9' { c - b'0' } else { c - b'a' + 10 };
-    for (i, o) in out.iter_mut().enumerate() {
-        *o = nibble(b[i * 2]) << 4 | nibble(b[i * 2 + 1]);
-    }
+    proto::sign::decode_hex(hex, &mut out).ok_or(proto::Error::Invalid)?;
     Ok(out)
 }
 
@@ -484,18 +480,18 @@ fn status_line(head: &[u8]) -> Option<u16> {
         .try_fold(0u16, |n, d| Some(n * 10 + u16::from(d - b'0')))
 }
 
-struct Client<'a, N> {
-    net: &'a mut N,
-    companion: &'a Companion<'a>,
+pub(crate) struct Client<'a, N> {
+    pub(crate) net: &'a mut N,
+    pub(crate) companion: &'a Companion<'a>,
     /// Set once the LAN address has failed (or there is none): the rest of the
     /// session uses the remote name.
-    remote: bool,
+    pub(crate) remote: bool,
 }
 
 impl<N: Net> Client<'_, N> {
     /// One request on its own connection. A 200 body goes to `consume` in
     /// pieces; other bodies are read, capped and dropped.
-    async fn exchange(
+    pub(crate) async fn exchange(
         &mut self,
         route: Route<'_>,
         body: &[u8],
@@ -653,7 +649,7 @@ impl<N: Net> Client<'_, N> {
     }
 
     /// The whole 200 body into `out`; returns its length.
-    async fn fetch(
+    pub(crate) async fn fetch(
         &mut self,
         step: Step,
         route: Route<'_>,

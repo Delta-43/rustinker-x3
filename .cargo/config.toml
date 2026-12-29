@@ -1,0 +1,4 @@
+# `cargo update` keeps to releases that the pinned toolchain (rust-toolchain.toml)
+# can build. Without this it picks ESP helper crates that need a newer Rust.
+[resolver]
+incompatible-rust-versions = "fallback"

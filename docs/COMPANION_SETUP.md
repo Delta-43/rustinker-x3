@@ -95,11 +95,19 @@ The container runs read-only, as an unprivileged user, with no extra capabilitie
 | --- | --- |
 | **Link** | an article or summary the companion reads from a web page |
 | **Text** | an article you paste: title, optional source link, text |
-| **Token** | a Magic: The Gathering token, found by name on Scryfall; choose fit, orientation and, for two-sided tokens, the face |
+| **Tokens** | all tokens of a deck from a Moxfield or Archidekt link, or one token found by name on Scryfall; choose fit, orientation and, for two-sided tokens, the face |
 | **Picture** | your own JPEG, PNG, WebP or GIF (up to 8 MiB), converted to four greys |
 
-Tokens and pictures show a preview of the exact device pixels before you queue them.
+Tokens and pictures show a preview of the exact screen of the X3 before you queue them; for a
+token that includes the strip with the counts.
 **Show** puts the picture on screen as soon as the Receive ends.
+
+**Decks.** Paste the link of a public deck. The page lists its tokens, emblems and helper cards;
+untick what you do not need and press **Queue deck**. Ten decks fit, with 40 tokens each. The
+page shows how far the X3 is with each deck. **Update** reads the deck again from its site,
+**Remove** takes it off the X3 at the next Receive. Moxfield and Archidekt are independent
+sites with their own terms of use, which apply to you. They can change or block access at any
+time; a deck already on the X3 stays there.
 
 The **Inbox** lists the newest 10 jobs and their state; older ones page in with
 "Show older". A job that has not started downloading
@@ -152,7 +160,15 @@ docker exec <container> x3-companion restore-check /data/backup.sqlite
 `backup` writes a consistent copy while the companion runs; `restore-check` opens a copy
 and counts its payloads, so you know it is usable. To update, pull the new source, rebuild
 the image and run `docker compose up -d` again. The database upgrades itself; an older
-image refuses a newer database, so back up before an update.
+image refuses a newer database, so back up before an update. To go back, you need the old image
+**and** the backup you made with it.
+
+The companion also keeps one backup a day in `backups/` inside the data directory, the last
+seven of them. They are on the same disk as the database, so copy them to another machine.
+
+**From v0.1.x to v0.2.0:** the database moves to version 6 at the first start. Update the
+companion and the X3 in any order: an X3 with v0.2.0 works with an older companion, only
+without decks, and an X3 with v0.1.x ignores decks.
 
 ## Trying it locally
 

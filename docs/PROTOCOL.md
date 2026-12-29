@@ -128,6 +128,24 @@ certificate** and signs every request instead. The token is never sent.
 - An active attacker who terminates TLS can read what is fetched and can stop the
   session, but cannot forge or change a job or payload, or learn the token.
 
+### Decks
+
+After the jobs, in the same session:
+
+```text
+POST /device/v1/decks   body: decks 1 have=<sha256 | -> missing=<n>\n
+                        200:  decks 1 <sha256> <length>\n   or   decks 1 - 0\n
+GET  /device/v1/decks/{sha256}   200: the deck list, or a token's tk1 payload
+```
+
+`have` is the SHA-256 of the device's deck list and `missing` how many of its pictures the
+card lacks; the companion shows them as progress. If the hash differs, the device fetches the
+list and checks its hash, length and contents ([`dk1`](#deck-list-dk1-at-most-39136-bytes)) before it counts. It then fetches each
+picture it does not hold, with the checks of a token job. `{sha256}` answers only for the
+current list and the pictures of current decks; anything else is `404`. Both routes need the
+device token, and are signed on the internet route. `404` for the `POST` means a companion
+older than decks: the device changes nothing.
+
 ## Files on the card
 
 All names are 8.3. `key=value` files, at most 512 bytes, unknown keys rejected. Samples are
@@ -141,6 +159,7 @@ in [`config/`](../config).
 | `X3/SLEEP.CFG` | the item shown while asleep |
 | `X3/SHOWN.CFG` | a `displayed` ack waiting for the next session |
 | `X3/LOG.TXT` | one line per Receive |
+| `X3/DECKS/` | the deck list in two slots (`LISTA.DK`, `LISTB.DK`; list and its SHA-256), token pictures with a preview behind them (`.TK`), counts per deck (`.CNT`) |
 | `X3/DATA/` | `NNNNNNNN.DAT` payloads and `NNNNNNNN.MET` 112-byte records, `NNNNNNNN` a hex generation number |
 
 **Storage rules.** File names come only from generation numbers, never from titles, URLs or
@@ -176,6 +195,11 @@ token. Other identity headers are ignored.
 | `POST /api/v1/jobs/{job}/cancel` | cancel before the download started | 200, or 409 |
 | `DELETE /api/v1/items/{item}` | queue a delete job | 202 |
 | `GET /api/v1/saved`, `POST /api/v1/saved/{id}/send`, `DELETE /api/v1/saved/{id}` | the saved shelf: list, send again, forget | 200 |
+| `POST /api/v1/decks/look` | `{"url"}`: read a deck and list its tokens; keeps nothing | 200 |
+| `GET /api/v1/decks` | the decks, their tokens and how far the X3 is | 200 |
+| `POST /api/v1/decks` | `{"url", "name", "keys"}`: keep a deck with the chosen tokens; the same deck again replaces it | 202 |
+| `POST /api/v1/decks/{id}/update` | read the deck again from its site | 200 |
+| `DELETE /api/v1/decks/{id}` | remove a deck; the X3 drops it at the next Receive | 204 |
 | `GET /api/v1/device` | last contact, firmware, formats | 200 |
 
 **Bodies.** JSON, at most 1 MiB, unknown and duplicate fields rejected:
@@ -238,6 +262,21 @@ At 1 bpp, 0 is black and 1 white (52,288 bytes). At 2 bpp, 0 black, 1 dark grey,
 grey, 3 white, four pixels per byte (104,560 bytes). The companion sends 2 bpp. Portrait
 images are rotated on the device. `im1` has exactly the same layout; the separate name lets
 a device announce that it accepts pictures other than tokens.
+
+### Deck list `dk1` (at most 39,136 bytes)
+
+Little-endian, unused name bytes zero.
+
+```text
+header 16 B  "X3DK", 1, decks u8 (0-10), tokens u16, crc32 u32 over all that follows,
+             reserved u32 = 0
+deck   72 B  id 8 B (lower-case hex), name length u8, tokens u8 (1-40),
+             source u8 ('m' Moxfield, 'a' Archidekt), 0, name 60 B (UTF-8)
+token  96 B  SHA-256 of its tk1 32 B, name length u8, note length u8, name 46 B, note 16 B
+```
+
+All decks come first, then the tokens of the first deck, of the second, and so on. The note is
+what tells two tokens with one name apart, such as "3/3".
 
 ### Article `ar1` (at most 264,476 bytes)
 

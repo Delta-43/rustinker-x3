@@ -66,17 +66,19 @@ Wi-Fi off again. Everything is then read offline.
   <img src="assets/screens/home.png" alt="Home screen" width="200">
   <img src="assets/screens/library.png" alt="Library" width="200">
   <img src="assets/screens/reader.png" alt="A page in the reader" width="200">
-  <img src="assets/screens/pictures.png" alt="Pictures" width="200">
+  <img src="assets/screens/tokens.png" alt="Tokens, by deck" width="200">
 </p>
 
 <p align="center">
-  <sub>Captured from the device over USB (<a href="docs/DEVELOPMENT.md#screen-capture">how</a>).</sub>
+  <sub>Drawn by the firmware's own screen code. Home and Tokens show sample data.</sub>
 </p>
 
 - **Reader** — articles and summaries in Literata, hyphenated for English and Polish, with read state and a remembered place; whole books open page by page from the card.
-- **Tokens and pictures** — Magic: The Gathering tokens looked up on Scryfall, and your own images, shown in four greys; any picture can be the sleep screen.
+- **Decks** — paste a Moxfield or Archidekt link and every token of the deck lands on the X3, up to 10 decks of 40 tokens, grouped by deck.
+- **Tokens at the table** — the whole card in four greys, with tokens in play and +1/+1 counters in a strip below it; the counts survive sleep and restarts.
+- **Pictures** — your own images in four greys; any picture can be the sleep screen.
 - **Receive** — about 4 s when nothing is waiting, at home over the LAN or away through a signed TLS route.
-- **Power-cut safe** — every write goes to a temporary file, then a rename; 5 resets mid-download on the device and 3,162 simulated cuts on the host all recovered.
+- **Power-cut safe** — every item is written as a new file and counts only once it is checked; 5 resets mid-download on the device and 3,162 simulated cuts on the host all recovered.
 - **Wi-Fi from the phone** — a short-lived hotspot with one page adds up to four networks; no typing on the device.
 
 ## Why this design
@@ -84,7 +86,7 @@ Wi-Fi off again. Everything is then read offline.
 - **The device pulls, the server pushes nothing** — the X3 runs no server; an HTTPS page cannot call a plain-HTTP device anyway, and pulling only on Receive keeps Wi-Fi off the rest of the time.
 - **Heavy work off the device** — the ESP32-C3 has about 380 KB of RAM and no PSRAM. Page extraction, image dithering and layout run on the companion; the X3 gets ready-to-draw payloads.
 - **Next to your current firmware, not instead of it** — only `app1` and the boot selector are written. **Device → Switch firmware** goes back without a computer.
-- **Host-first** — `crates/core` is `no_std` logic shared by firmware, simulator and companion, so screens, codecs and the cache are tested on a PC (220 host tests) before they touch hardware.
+- **Host-first** — `crates/core` is `no_std` logic shared by firmware, simulator and companion, so screens, codecs and the cache are tested on a PC (235 host tests) before they touch hardware.
 - **Measured, not guessed** — RAM, stack, refresh times and battery draw are logged on the device; numbers in the docs come from those logs.
 
 ## Components
@@ -92,7 +94,7 @@ Wi-Fi off again. Everything is then read offline.
 | Component | Path | Role |
 | --- | --- | --- |
 | Firmware | [`crates/fw`](crates/fw) | ESP32-C3 binary: drivers and glue (display, SD, buttons, Wi-Fi, TLS) |
-| Core | [`crates/core`](crates/core) | `no_std` logic: payload codecs, text layout, screens, cache index |
+| Core | [`crates/core`](crates/core) | `no_std` logic: payload codecs, text layout, screens, card storage, decks |
 | Protocol | [`crates/proto`](crates/proto) | Wire formats shared by device and server |
 | Simulator | [`crates/sim`](crates/sim) | Draws every screen to PNG ([`samples/gui`](samples/gui)) |
 | Companion | [`companion`](companion) | `x3-companion`: SQLite inbox, conversion, web page, device API |
@@ -100,10 +102,11 @@ Wi-Fi off again. Everything is then read offline.
 
 ## Project status
 
-**v0.1.1, in daily use on one X3** (ESP32-C3 rev 4, 16 MB flash, UC8253 panel). Every
-screen, Receive over LAN and internet, tokens, pictures and the power-cut recovery are
-verified on that unit. Not yet done: a 7-day battery run, a 24 h soak, UC8279 panels and
-any second unit. Hardware facts, each marked verified or not, are in
+**v0.2.0, in daily use on one X3** (ESP32-C3 rev 4, 16 MB flash, UC8253 panel). Every
+screen, Receive over LAN and internet, tokens, decks, pictures and the power-cut recovery
+of downloads are verified on that unit. Not tested: decks over the internet route, a power
+cut while a deck is copied, a week on battery, UC8279 panels and any second unit. Changes
+are in [CHANGELOG.md](CHANGELOG.md); hardware facts, each marked measured or not, in
 [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ## Quick start
@@ -144,7 +147,7 @@ docker build -f companion/Dockerfile -t x3-companion:local .
   <img src="https://img.shields.io/badge/embedded--tls-TLS%201.3-4B4B4B.svg?style=plastic" alt="embedded-tls">
   <img src="https://img.shields.io/badge/embedded--sdmmc-0.10-4B4B4B.svg?style=plastic" alt="embedded-sdmmc">
   <img src="https://img.shields.io/badge/axum-0.8-000000.svg?style=plastic" alt="axum">
-  <img src="https://img.shields.io/badge/tokio-1.54-000000.svg?style=plastic" alt="tokio">
+  <img src="https://img.shields.io/badge/tokio-1.55-000000.svg?style=plastic" alt="tokio">
   <img src="https://img.shields.io/badge/SQLite-rusqlite-003B57.svg?style=plastic&logo=sqlite&logoColor=white" alt="SQLite">
 </p>
 
@@ -169,13 +172,14 @@ docs/            # install, user guide, companion, hardware, protocol, security
 | Doc | What's in it |
 | --- | --- |
 | [INSTALL.md](docs/INSTALL.md) | Check the chip, back up, flash `app1`, go back, locked units |
-| [USER_GUIDE.md](docs/USER_GUIDE.md) | Keys, Home, Library and reader, Pictures, Receive, Device menu, Wi-Fi setup |
+| [USER_GUIDE.md](docs/USER_GUIDE.md) | Keys, Home, Library and reader, Tokens and decks, Pictures, Receive, Device menu, Wi-Fi setup |
 | [COMPANION_SETUP.md](docs/COMPANION_SETUP.md) | Running x3-companion, the web page, Receive away from home, backups |
 | [HARDWARE.md](docs/HARDWARE.md) | Pins, keys, display, SD, I²C devices, power, flash layout |
 | [PROTOCOL.md](docs/PROTOCOL.md) | Device API, companion API, card files, payload formats |
 | [SECURITY.md](docs/SECURITY.md) | Threat model, protections, known limits |
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Layout, build and test, simulator, tools, serial console, screen capture |
 | [DECISIONS.md](docs/DECISIONS.md) | The design decisions (ADRs) the code refers to |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each release, and how to update |
 | [THIRD_PARTY.md](THIRD_PARTY.md) | Licences of every dependency, font and borrowed constant |
 
 ## Contributing

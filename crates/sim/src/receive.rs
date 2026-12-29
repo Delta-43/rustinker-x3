@@ -231,7 +231,9 @@ pub fn receive_via(
             x3_tools::token_preview(&bytes)?
         } else {
             let a = x3_proto::payload::Article::decode(&bytes).map_err(err)?;
-            crate::article(a.text, r.position as usize).map_err(err)?.0
+            crate::reader_page(a.text, r.position as usize)
+                .map_err(err)?
+                .0
         };
         png.save(output.join(format!("{}.png", r.item())))
             .map_err(err)?;

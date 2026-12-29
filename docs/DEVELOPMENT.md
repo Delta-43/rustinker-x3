@@ -27,10 +27,17 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --exclude fw
 cargo build -p fw --release --target riscv32imc-unknown-none-elf
+python3 tools/stack_frames.py target/riscv32imc-unknown-none-elf/release/fw
 cargo deny check
 ```
 
-The host suite has 220 tests, including hostile-input tests for every parser, a sweep that
+`stack_frames.py` reads the built firmware, lists its largest stack frames and fails if an
+async function owns a screen buffer. It needs `rustup component add llvm-tools`.
+
+The release profile builds the firmware for size (`opt-level = "s"`, fat LTO); `x3-core` stays at
+level 3, because it draws and decodes.
+
+The host suite has 235 tests, including hostile-input tests for every parser, a sweep that
 cuts power at every write of a Receive, and acceptance tests of the companion over HTTP.
 
 ## Simulator
@@ -80,7 +87,7 @@ python3 tools/capture.py screens/ 300
 ```
 
 Turns on `capture on` and saves every frame the device draws as a PNG, grey pictures
-included, while you use the X3. The screenshots in this repository were made this way.
+included, while you use the X3.
 
 ### Device tests
 
@@ -94,9 +101,18 @@ included, while you use the X3. The screenshots in this repository were made thi
 
 A release image is built from a tagged commit with `cargo build --release` and
 `esptool elf2image` ([Install](INSTALL.md#4-get-the-firmware-image)).
+Setting `RUSTFLAGS` as below keeps the paths of the build machine out of the image:
+
+```bash
+SRC=$(echo ~/.cargo/registry/src/*/)
+RUSTFLAGS="--remap-path-prefix=$SRC= --remap-path-prefix=$PWD/=" \
+  cargo build -p fw --release --locked --target riscv32imc-unknown-none-elf
+```
+
 [`tools/notices.py`](../tools/notices.py) writes `NOTICES.txt` with the licence of every
 crate linked into the firmware, Espressif's radio libraries, the display constants and the
-font; it fails if a crate has no licence text. Ship it next to the image.
+font; it fails if a crate has no licence text. Ship it next to the image. Changes are listed in
+[`CHANGELOG.md`](../CHANGELOG.md).
 
 ## Rules of the code
 
@@ -106,8 +122,8 @@ font; it fails if a crate has no licence text. Ship it next to the image.
   and hostile-input tests.
 - Writes to the card are atomic (a new generation, then a record); a power cut never leaves
   something that looks valid but is not.
-- No frame buffer (52 KB) inside an async function across an `await`; draw in a plain
-  function.
+- No frame buffer (52 KB) inside an async function. A plain function owns it, is marked
+  `#[inline(never)]`, and takes it after the card has been read.
 - Hardware claims need output from a real device. Never commit a flash backup, Wi-Fi
   details or a device token.
 - Docs and UI text: British English, plain words, short sentences.

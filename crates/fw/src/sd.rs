@@ -1,9 +1,11 @@
 //! microSD on the shared SPI bus (CS GPIO12, MISO GPIO7; clock and MOSI are
-//! the display's). Bring-up: a read-only probe that initialises the
-//! card, reports size and type, and lists the root directory.
+//! the display's).
 use core::fmt::Write;
 use embedded_hal::spi::{ErrorType, Operation, SpiBus, SpiDevice};
-use embedded_sdmmc::{Error, Mode, SdCard, TimeSource, Timestamp, VolumeIdx, VolumeManager};
+use embedded_sdmmc::{
+    Error, Mode, RawDirectory, SdCard, TimeSource, Timestamp, VolumeIdx, VolumeManager,
+    sdcard::spi::AcquireOpts,
+};
 use esp_hal::{
     Blocking,
     delay::Delay,
@@ -48,7 +50,7 @@ impl SpiDevice for Bus<'_, '_> {
     }
 }
 
-/// No RTC driver yet: a fixed date for any FAT timestamps.
+/// One fixed date for every file: nothing here reads the FAT timestamps.
 pub struct Clock;
 
 impl TimeSource for Clock {
@@ -72,70 +74,129 @@ fn set_rate(spi: &mut Spi<'_, Blocking>, hz: u32) -> bool {
         .is_ok()
 }
 
-/// Initialise the card, print its size and type and list the root of the
-/// first FAT volume. Reads only. Leaves the bus at the display's clock.
+type Volumes<'a, 'd, const DIRS: usize, const FILES: usize> =
+    VolumeManager<Card<'a, 'd>, Clock, DIRS, FILES, 1>;
+
+/// Slow clock and at least 74 cycles with CS high, so the card enters SPI
+/// mode. `rest` undoes it.
+fn wake(spi: &mut Spi<'_, Blocking>, cs: &mut Output<'_>) -> Result<(), &'static str> {
+    if !set_rate(spi, INIT_HZ) {
+        return Err("SPI clock");
+    }
+    cs.set_high();
+    let _ = SpiBus::write(spi, &[0xFF; 10]);
+    Ok(())
+}
+
+/// The display needs its clock back whatever happened to the card.
+fn rest(spi: &mut Spi<'_, Blocking>) -> Result<(), &'static str> {
+    if set_rate(spi, RUN_HZ) {
+        Ok(())
+    } else {
+        Err("SPI clock restore")
+    }
+}
+
+fn card<'a, 'd>(
+    spi: &'a mut Spi<'d, Blocking>,
+    cs: &'a mut Output<'d>,
+    tries: u32,
+) -> Card<'a, 'd> {
+    SdCard::new_with_options(
+        Bus { spi, cs },
+        Delay::new(),
+        AcquireOpts {
+            use_crc: true,
+            acquire_retries: tries,
+        },
+    )
+}
+
+/// Opens the card's first FAT volume and runs `f` on its root directory.
+/// Five acquire retries, so a missing card fails in seconds rather than the
+/// default ~70 s. Leaves the bus at the display's clock.
+async fn with_root<'d, R, const DIRS: usize, const FILES: usize>(
+    spi: &mut Spi<'d, Blocking>,
+    cs: &mut Output<'d>,
+    f: impl AsyncFnOnce(&Volumes<'_, 'd, DIRS, FILES>, RawDirectory) -> Result<R, &'static str>,
+) -> Result<R, &'static str> {
+    wake(spi, cs)?;
+    let r = async {
+        let card = card(spi, cs, 5);
+        card.num_bytes().map_err(|_| "no SD card")?;
+        card.spi(|bus| {
+            let _ = set_rate(bus.spi, RUN_HZ);
+        });
+        let volumes = Volumes::new_with_limits(card, Clock, 0);
+        let volume = volumes
+            .open_raw_volume(VolumeIdx(0))
+            .map_err(|_| "no FAT volume")?;
+        let root = volumes.open_root_dir(volume).map_err(|_| "no root")?;
+        let r = f(&volumes, root).await;
+        let _ = volumes.close_dir(root);
+        let _ = volumes.close_volume(volume);
+        r
+    }
+    .await;
+    rest(spi)?;
+    r
+}
+
+/// Opens `/X3` and runs `f` on it.
+fn with_x3<'d, R>(
+    spi: &mut Spi<'d, Blocking>,
+    cs: &mut Output<'d>,
+    f: impl FnOnce(&Volumes<'_, 'd, 3, 1>, RawDirectory) -> Result<R, &'static str>,
+) -> Result<R, &'static str> {
+    // Nothing in here awaits, so the future is ready on its first poll.
+    embassy_futures::block_on(with_root(spi, cs, async |volumes, root| {
+        let x3 = volumes
+            .open_dir(root, "X3")
+            .map_err(|_| "no /X3 on the card")?;
+        let r = f(volumes, x3);
+        let _ = volumes.close_dir(x3);
+        r
+    }))
+}
+
+/// Prints the card's size and type and lists its root directory. Reads only.
 pub fn probe<'d>(
     spi: &mut Spi<'d, Blocking>,
     cs: &mut Output<'d>,
     out: &mut impl Write,
 ) -> Result<(), &'static str> {
-    if !set_rate(spi, INIT_HZ) {
-        return Err("SPI clock");
-    }
-    // At least 74 clocks with CS high so the card enters SPI mode.
-    cs.set_high();
-    let _ = SpiBus::write(spi, &[0xFF; 10]);
-    let r = probe_card(
-        Bus {
-            spi: &mut *spi,
-            cs: &mut *cs,
+    embassy_futures::block_on(with_root(
+        spi,
+        cs,
+        async |volumes: &Volumes<'_, 'd, 3, 1>, root| {
+            volumes.device(|card| {
+                let bytes = card.num_bytes().unwrap_or(0);
+                let _ = writeln!(
+                    out,
+                    "sd: card {:?}, {bytes} bytes ({} MiB)",
+                    card.get_card_type(),
+                    bytes / (1024 * 1024)
+                );
+                Clock
+            });
+            let mut entries = 0u32;
+            volumes
+                .iterate_dir(root, |e| {
+                    entries += 1;
+                    let _ = writeln!(
+                        out,
+                        "sd:   {}{} {} bytes",
+                        e.name,
+                        if e.attributes.is_directory() { "/" } else { "" },
+                        e.size
+                    );
+                    core::ops::ControlFlow::Continue(())
+                })
+                .map_err(|_| "cannot list root")?;
+            let _ = writeln!(out, "sd: {entries} root entries");
+            Ok(())
         },
-        out,
-    );
-    // The display needs its clock back whatever happened.
-    if !set_rate(spi, RUN_HZ) {
-        return Err("SPI clock restore");
-    }
-    r
-}
-
-fn probe_card(bus: Bus<'_, '_>, out: &mut impl Write) -> Result<(), &'static str> {
-    let card = SdCard::new(bus, Delay::new());
-    let bytes = card.num_bytes().map_err(|_| "card did not initialise")?;
-    let _ = writeln!(
-        out,
-        "sd: card {:?}, {} bytes ({} MiB)",
-        card.get_card_type(),
-        bytes,
-        bytes / (1024 * 1024)
-    );
-    card.spi(|bus| {
-        let _ = set_rate(bus.spi, RUN_HZ);
-    });
-    let volumes: VolumeManager<_, _, 2, 2, 1> = VolumeManager::new_with_limits(card, Clock, 0);
-    let volume = volumes
-        .open_raw_volume(VolumeIdx(0))
-        .map_err(|_| "no FAT volume 0")?;
-    let root = volumes
-        .open_root_dir(volume)
-        .map_err(|_| "cannot open root")?;
-    let mut entries = 0u32;
-    let listed = volumes.iterate_dir(root, |e| {
-        entries += 1;
-        let _ = writeln!(
-            out,
-            "sd:   {}{} {} bytes",
-            e.name,
-            if e.attributes.is_directory() { "/" } else { "" },
-            e.size
-        );
-        core::ops::ControlFlow::Continue(())
-    });
-    let _ = volumes.close_dir(root);
-    let _ = volumes.close_volume(volume);
-    listed.map_err(|_| "cannot list root")?;
-    let _ = writeln!(out, "sd: {entries} root entries");
-    Ok(())
+    ))
 }
 
 /// Largest write test, in MiB.
@@ -170,59 +231,25 @@ pub fn write_test<'d>(
     if !(1..=TEST_MAX_MIB).contains(&mib) {
         return Err("size must be 1 to 100 MiB");
     }
-    if !set_rate(spi, INIT_HZ) {
-        return Err("SPI clock");
-    }
-    cs.set_high();
-    let _ = SpiBus::write(spi, &[0xFF; 10]);
-    let r = test_card(
-        Bus {
-            spi: &mut *spi,
-            cs: &mut *cs,
-        },
-        mib,
-        out,
-    );
-    if !set_rate(spi, RUN_HZ) {
-        return Err("SPI clock restore");
-    }
-    r
+    embassy_futures::block_on(with_root(spi, cs, async |volumes, root| {
+        match volumes.make_dir_in_dir(root, "X3TEST") {
+            Ok(()) | Err(Error::DirAlreadyExists) => {}
+            Err(_) => return Err("cannot create X3TEST"),
+        }
+        let dir = volumes
+            .open_dir(root, "X3TEST")
+            .map_err(|_| "cannot open X3TEST")?;
+        let r = test_file(volumes, dir, mib, out);
+        let _ = volumes.close_dir(dir);
+        let removed = volumes.delete_entry_in_dir(root, "X3TEST");
+        let _ = writeln!(out, "sd: remove X3TEST/: {removed:?}");
+        r
+    }))
 }
 
-fn test_card(bus: Bus<'_, '_>, mib: u32, out: &mut impl Write) -> Result<(), &'static str> {
-    let card = SdCard::new(bus, Delay::new());
-    card.num_bytes().map_err(|_| "card did not initialise")?;
-    card.spi(|bus| {
-        let _ = set_rate(bus.spi, RUN_HZ);
-    });
-    let volumes: VolumeManager<_, _, 2, 1, 1> = VolumeManager::new_with_limits(card, Clock, 0);
-    let volume = volumes
-        .open_raw_volume(VolumeIdx(0))
-        .map_err(|_| "no FAT volume 0")?;
-    let root = volumes
-        .open_root_dir(volume)
-        .map_err(|_| "cannot open root")?;
-    let r = match volumes.make_dir_in_dir(root, "X3TEST") {
-        Ok(()) | Err(Error::DirAlreadyExists) => match volumes.open_dir(root, "X3TEST") {
-            Ok(dir) => {
-                let r = test_file(&volumes, dir, mib, out);
-                let _ = volumes.close_dir(dir);
-                r
-            }
-            Err(_) => Err("cannot open X3TEST"),
-        },
-        Err(_) => Err("cannot create X3TEST"),
-    };
-    let removed = volumes.delete_entry_in_dir(root, "X3TEST");
-    let _ = writeln!(out, "sd: remove X3TEST/: {removed:?}");
-    let _ = volumes.close_dir(root);
-    let _ = volumes.close_volume(volume);
-    r
-}
-
-fn test_file<D: embedded_sdmmc::BlockDevice>(
-    volumes: &VolumeManager<D, Clock, 2, 1, 1>,
-    dir: embedded_sdmmc::RawDirectory,
+fn test_file(
+    volumes: &Volumes<'_, '_, 3, 1>,
+    dir: RawDirectory,
     mib: u32,
     out: &mut impl Write,
 ) -> Result<(), &'static str> {
@@ -309,158 +336,91 @@ pub type Card<'a, 'b> = SdCard<Bus<'a, 'b>, Delay>;
 pub type Data<'v, 'a, 'b> = x3_core::fat::FatStore<'v, Card<'a, 'b>, Clock>;
 
 /// Opens `/X3/DATA` (the article and token store, PROTOCOL.md A.6) and runs
-/// `f` on it. Five acquire retries, so a missing card fails in seconds
-/// rather than the default ~70 s. Leaves the bus at the display's clock.
+/// `f` on it.
 pub fn with_data<'d, R>(
     spi: &mut Spi<'d, Blocking>,
     cs: &mut Output<'d>,
     f: impl FnOnce(&mut Data<'_, '_, 'd>) -> Result<R, &'static str>,
 ) -> Result<R, &'static str> {
     // Nothing in here awaits, so the future is ready on its first poll.
-    embassy_futures::block_on(with_data_async(spi, cs, async |s| f(s)))
+    embassy_futures::block_on(with_data_async(spi, cs, async |s, _| f(s)))
 }
 
-/// `with_data` for work that awaits, such as a Receive session. The card
-/// stays open across the awaits; nothing else may use the bus meanwhile.
+/// The deck files behind the shared bus, as `x3_core::decks` sees them. The
+/// limits are those of the volume manager in `with_data_async` or `with_x3`.
+pub type Decks<'v, 'a, 'b, const DIRS: usize, const FILES: usize> =
+    x3_core::fat::FatFiles<'v, Card<'a, 'b>, Clock, DIRS, FILES, 1>;
+const DECKS: &str = "DECKS";
+
+/// The article store and the deck files at once, for a Receive session. The
+/// card stays open across the awaits; nothing else may use the bus meanwhile.
 pub async fn with_data_async<'d, R>(
     spi: &mut Spi<'d, Blocking>,
     cs: &mut Output<'d>,
-    f: impl AsyncFnOnce(&mut Data<'_, '_, 'd>) -> Result<R, &'static str>,
+    f: impl AsyncFnOnce(
+        &mut Data<'_, '_, 'd>,
+        Option<&mut Decks<'_, '_, 'd, 4, 4>>,
+    ) -> Result<R, &'static str>,
 ) -> Result<R, &'static str> {
-    if !set_rate(spi, INIT_HZ) {
-        return Err("SPI clock");
-    }
-    cs.set_high();
-    let _ = SpiBus::write(spi, &[0xFF; 10]);
-    let r = async {
-        let card = SdCard::new_with_options(
-            Bus {
-                spi: &mut *spi,
-                cs: &mut *cs,
-            },
-            Delay::new(),
-            embedded_sdmmc::sdcard::spi::AcquireOpts {
-                use_crc: true,
-                acquire_retries: 5,
-            },
-        );
-        card.num_bytes().map_err(|_| "no SD card")?;
-        card.spi(|bus| {
-            let _ = set_rate(bus.spi, RUN_HZ);
-        });
-        let volumes = VolumeManager::new(card, Clock);
-        let volume = volumes
-            .open_raw_volume(VolumeIdx(0))
-            .map_err(|_| "no FAT volume")?;
-        let root = volumes.open_root_dir(volume).map_err(|_| "no root")?;
-        let r = match volumes.open_dir(root, "X3") {
-            Ok(x3) => {
-                let r = match volumes.open_dir(x3, "DATA") {
-                    Ok(data) => {
-                        let mut store = x3_core::fat::FatStore {
-                            manager: &volumes,
-                            directory: data,
-                        };
-                        let r = f(&mut store).await;
-                        let _ = volumes.close_dir(data);
-                        r
-                    }
-                    Err(_) => Err("no /X3/DATA on the card"),
-                };
-                let _ = volumes.close_dir(x3);
-                r
-            }
-            Err(_) => Err("no /X3 on the card"),
+    with_root(spi, cs, async |volumes, root| {
+        let x3 = volumes
+            .open_dir(root, "X3")
+            .map_err(|_| "no /X3 on the card")?;
+        let data = volumes
+            .open_dir(x3, "DATA")
+            .map_err(|_| "no /X3/DATA on the card")?;
+        let mut store = Data {
+            manager: volumes,
+            directory: data,
         };
-        let _ = volumes.close_dir(root);
-        let _ = volumes.close_volume(volume);
+        let decks = volumes.open_dir(x3, DECKS).ok();
+        let mut files = decks.map(|d| Decks::new(volumes, d));
+        let r = f(&mut store, files.as_mut()).await;
+        for dir in decks.into_iter().chain([data, x3]) {
+            let _ = volumes.close_dir(dir);
+        }
         r
-    }
-    .await;
-    if !set_rate(spi, RUN_HZ) {
-        return Err("SPI clock restore");
-    }
-    r
+    })
+    .await
+}
+
+/// Makes `/X3/DECKS` if the card has none. Harmless if it is there.
+pub fn make_decks<'d>(
+    spi: &mut Spi<'d, Blocking>,
+    cs: &mut Output<'d>,
+) -> Result<(), &'static str> {
+    with_x3(spi, cs, |volumes, x3| {
+        match volumes.make_dir_in_dir(x3, DECKS) {
+            Ok(()) | Err(Error::DirAlreadyExists) => Ok(()),
+            Err(_) => Err("cannot make /X3/DECKS"),
+        }
+    })
+}
+
+/// Runs `f` on the deck files.
+pub fn with_decks<'d, R>(
+    spi: &mut Spi<'d, Blocking>,
+    cs: &mut Output<'d>,
+    f: impl FnOnce(&mut Decks<'_, '_, 'd, 3, 1>) -> Result<R, &'static str>,
+) -> Result<R, &'static str> {
+    with_x3(spi, cs, |volumes, x3| {
+        let dir = volumes
+            .open_dir(x3, DECKS)
+            .map_err(|_| "no /X3/DECKS on the card")?;
+        let r = f(&mut Decks::new(volumes, dir));
+        let _ = volumes.close_dir(dir);
+        r
+    })
 }
 
 /// Is a card in the slot? Returns its size in bytes (a cheap way to notice
 /// a swapped card) or `None`. One acquire attempt, so a missing card answers
 /// in milliseconds. The X3 has no card-detect pin, so Home asks this.
 pub fn present<'d>(spi: &mut Spi<'d, Blocking>, cs: &mut Output<'d>) -> Option<u64> {
-    if !set_rate(spi, INIT_HZ) {
-        return None;
-    }
-    cs.set_high();
-    let _ = SpiBus::write(spi, &[0xFF; 10]);
-    let size = SdCard::new_with_options(
-        Bus {
-            spi: &mut *spi,
-            cs: &mut *cs,
-        },
-        Delay::new(),
-        embedded_sdmmc::sdcard::spi::AcquireOpts {
-            use_crc: true,
-            acquire_retries: 1,
-        },
-    )
-    .num_bytes()
-    .ok();
-    let _ = set_rate(spi, RUN_HZ);
+    wake(spi, cs).ok()?;
+    let size = card(spi, cs, 1).num_bytes().ok();
+    let _ = rest(spi);
     size
-}
-
-/// Opens `/X3` and runs `f` on it. Same retries and clock handling as
-/// `with_data`.
-fn with_x3<'d, R>(
-    spi: &mut Spi<'d, Blocking>,
-    cs: &mut Output<'d>,
-    f: impl FnOnce(
-        &VolumeManager<Card<'_, 'd>, Clock, 2, 1, 1>,
-        embedded_sdmmc::RawDirectory,
-    ) -> Result<R, &'static str>,
-) -> Result<R, &'static str> {
-    if !set_rate(spi, INIT_HZ) {
-        return Err("SPI clock");
-    }
-    cs.set_high();
-    let _ = SpiBus::write(spi, &[0xFF; 10]);
-    let r = (|| {
-        let card = SdCard::new_with_options(
-            Bus {
-                spi: &mut *spi,
-                cs: &mut *cs,
-            },
-            Delay::new(),
-            embedded_sdmmc::sdcard::spi::AcquireOpts {
-                use_crc: true,
-                acquire_retries: 5,
-            },
-        );
-        card.num_bytes().map_err(|_| "no SD card")?;
-        card.spi(|bus| {
-            let _ = set_rate(bus.spi, RUN_HZ);
-        });
-        let volumes: VolumeManager<_, _, 2, 1, 1> = VolumeManager::new_with_limits(card, Clock, 0);
-        let volume = volumes
-            .open_raw_volume(VolumeIdx(0))
-            .map_err(|_| "no FAT volume")?;
-        let root = volumes.open_root_dir(volume).map_err(|_| "no root")?;
-        let r = match volumes.open_dir(root, "X3") {
-            Ok(x3) => {
-                let r = f(&volumes, x3);
-                let _ = volumes.close_dir(x3);
-                r
-            }
-            Err(_) => Err("no /X3 on the card"),
-        };
-        let _ = volumes.close_dir(root);
-        let _ = volumes.close_volume(volume);
-        r
-    })();
-    if !set_rate(spi, RUN_HZ) {
-        return Err("SPI clock restore");
-    }
-    r
 }
 
 /// Reads a small file from `/X3` (configuration, PROTOCOL.md A.6) into `out`.

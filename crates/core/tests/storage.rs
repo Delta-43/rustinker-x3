@@ -141,20 +141,6 @@ fn malformed_staging_and_records() {
     });
 }
 #[test]
-fn token_cache_protects_screen() {
-    let mut records = Vec::new();
-    for n in 1..=21 {
-        records.push(Record::new(&format!("t-{n}"), n, 52288, [0; 32], true).unwrap());
-    }
-    assert_eq!(
-        token_victim(&records, "t-1", 20).unwrap().unwrap().item(),
-        "t-2"
-    );
-    assert!(token_victim(&records[..20], "t-1", 20).unwrap().is_none());
-    assert!(token_victim(&records, "t-1", 0).is_err());
-}
-
-#[test]
 fn cut_at_each_position_and_delete_write() {
     let disk = Disk::new(blank());
     let bytes = article("Hello ą world");

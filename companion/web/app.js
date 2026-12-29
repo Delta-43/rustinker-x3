@@ -17,16 +17,35 @@ const STATES = {
   failed: 'Failed',
   cancelled: 'Cancelled',
 };
+// What went wrong with a deck, by status.
+const DECK_ERRORS = {
+  400: 'That isn’t a deck link. Use the address of a Moxfield or Archidekt deck page.',
+  404: 'That deck can’t be opened. Check that it is public and still there.',
+  409: 'The X3 holds 10 decks at most, or this deck changed since you looked. Remove a deck, or find its tokens again.',
+  422: 'No tokens to send in that deck, or it has too many different cards.',
+  502: 'The deck site or Scryfall didn’t answer. Try again in a minute.',
+};
 const KINDS = { article: 'Article', token: 'Token', image: 'Picture', delete: 'Removal' };
 
-function say(message, tone = 'ok') {
+const scrollStyle = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+
+// On a phone, what a tap opened is often below the screen, or the keyboard.
+function reveal(node) {
+  if (!matchMedia('(pointer: coarse)').matches) return;
+  document.activeElement?.blur();
+  node.scrollIntoView({ block: 'start', behavior: scrollStyle() });
+}
+
+// The status line sits under the form, so it is scrolled to unless `stay`.
+function say(message, tone = 'ok', stay = false) {
   const status = $('status');
   status.dataset.tone = tone;
   status.textContent = message;
-  if (message) status.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (message && !stay) status.scrollIntoView({ block: 'nearest', behavior: scrollStyle() });
 }
 
 function explain(status, context) {
+  if (context === 'deck' && DECK_ERRORS[status]) return DECK_ERRORS[status];
   switch (status) {
     case 400: return context === 'link'
       ? 'That link can’t be used. Use a public web address that starts with https:// or http://, without a port number.'
@@ -51,9 +70,14 @@ async function api(path, options = {}, context = '') {
       ...options,
       headers: { 'Content-Type': 'application/json', ...options.headers },
       credentials: 'same-origin',
+      redirect: 'manual',
     });
   } catch {
     throw Object.assign(new Error('Can’t reach the companion. Check your connection and try again.'), { status: 0 });
+  }
+  // The API never redirects; Access does, to its login page.
+  if (response.type === 'opaqueredirect') {
+    throw Object.assign(new Error(explain(401)), { status: 401 });
   }
   if (!response.ok) {
     throw Object.assign(new Error(explain(response.status, context)), { status: response.status });
@@ -236,24 +260,18 @@ function showResults(count) {
 $('search-form').addEventListener('submit', action(async () => {
   tokenPreview.clear();
   const words = $('query').value.trim();
-  let data;
-  try {
-    data = await (await api('/api/v1/scryfall/search?q=' + encodeURIComponent(words))).json();
-  } catch (error) {
-    // Scryfall answers 404 when nothing matches; the proxy reports it as 502.
-    if (error.status === 502) data = { data: [], total: 0 };
-    else throw error;
-  }
+  const data = await (await api('/api/v1/scryfall/search?q=' + encodeURIComponent(words))).json();
   $('result-list').replaceChildren();
-  cards = new Map((data.data ?? []).map((card) => [card.id, card]));
+  cards = new Map(data.data.map((card) => [card.id, card]));
   shownResults = 0;
   showResults(PAGE);
   $('results').hidden = cards.size === 0;
   $('token-form').hidden = true;
-  const total = data.total ?? cards.size;
+  if (cards.size) reveal($('search-form'));
+  const total = data.total;
   if (!cards.size) say(`No token matches “${words}”. Try a shorter name, such as “Soldier”.`, 'error');
-  else if (total > cards.size) say(`The ${cards.size} closest of ${total} tokens. Add a word to narrow it down.`);
-  else say(`${total} ${total === 1 ? 'token' : 'tokens'} found. Choose one.`);
+  else if (total > cards.size) say(`The ${cards.size} closest of ${total} tokens. Add a word to narrow it down.`, 'ok', true);
+  else say(`${total} ${total === 1 ? 'token' : 'tokens'} found. Choose one.`, 'ok', true);
 }));
 $('more-results').addEventListener('click', () => showResults(shownResults + PAGE));
 
@@ -282,6 +300,7 @@ $('result-list').addEventListener('change', () => {
   field.hidden = faces.length < 2;
   $('token-form').hidden = false;
   say('');
+  reveal($('token-form'));
   previewToken();
 });
 $('token-form').addEventListener('change', (event) => {
@@ -376,12 +395,6 @@ const shelves = [...document.querySelectorAll('.saved')].map((section) => ({
   choice: null,
 }));
 
-function shelfButton(text, className, onClick) {
-  const b = el('button', { type: 'button', className, textContent: text });
-  b.addEventListener('click', action(onClick, b));
-  return b;
-}
-
 function renderShelf(shelf, entries) {
   const { section, kind } = shelf;
   const mine = entries.filter((e) => e.kind === kind);
@@ -402,10 +415,12 @@ function renderShelf(shelf, entries) {
   grid.addEventListener('change', () => {
     shelf.choice = grid.querySelector('input:checked')?.value ?? null;
     renderShelf(shelf, entries);
+    // Drawn again, so give the arrow keys their place back.
+    section.querySelector('input:checked')?.focus({ preventScroll: true });
   });
   section.append(el('p', { className: 'hint', textContent: `Sent before. Send one again without a new ${kind === 'token' ? 'search' : 'upload'}.` }), grid);
   if (mine.length > SHELF) {
-    section.append(shelfButton(shelf.open ? 'Show fewer' : `Show all ${mine.length}`, 'quiet small', () => {
+    section.append(button(shelf.open ? 'Show fewer' : `Show all ${mine.length}`, () => {
       shelf.open = !shelf.open;
       renderShelf(shelf, entries);
     }));
@@ -416,28 +431,139 @@ function renderShelf(shelf, entries) {
   section.append(el('div', { className: 'saved-actions' },
     el('label', { className: 'check' }, show, 'Show it on the X3 after Receive'),
     el('div', { className: 'button-row' },
-      shelfButton('Send again', 'primary', async () => {
+      button('Send again', async () => {
         await submit(`/api/v1/saved/${chosen.id}/send`, { show: show.checked }, 'saved');
         say(`${chosen.title || 'It'} is queued again. ${show.checked ? 'It will be on screen after the next Receive.' : 'It will be on the X3 after the next Receive.'}`);
         shelf.choice = null;
         await loadSaved();
-      }),
-      shelfButton('Forget', 'quiet', async () => {
+      }, 'primary'),
+      button('Forget', async () => {
         await api(`/api/v1/saved/${chosen.id}`, { method: 'DELETE' }, 'saved');
         say(`${chosen.title || 'It'} is no longer saved here. The X3 keeps its copy.`);
         shelf.choice = null;
         await loadSaved();
-      }))));
+      }, 'quiet'))));
 }
 
 async function loadSaved() {
-  let entries = [];
-  try {
-    entries = (await (await api('/api/v1/saved')).json()).saved ?? [];
-  } catch (error) {
-    if (error.status !== 404) throw error;
-  }
+  const entries = (await (await api('/api/v1/saved')).json()).saved;
   for (const shelf of shelves) renderShelf(shelf, entries);
+}
+
+/* Decks: read from a link, ticked here, copied by the X3 at each Receive. */
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const deckView = { look: null, max: 40, signature: '' };
+
+function countDeck() {
+  const n = $('deck-tokens').querySelectorAll('input:checked').length;
+  $('deck-legend').textContent = `Tokens: ${n} of ${deckView.look?.entries.length ?? 0} ticked`;
+  $('deck-queue').disabled = n === 0 || n > deckView.max;
+  $('deck-queue').textContent = n > deckView.max ? `At most ${deckView.max} tokens` : 'Queue deck';
+}
+
+function closeDeck() {
+  deckView.look = null;
+  $('deck-choice').hidden = true;
+  $('deck-tokens').replaceChildren();
+}
+
+async function lookAtDeck(url, name) {
+  closeDeck();
+  say('');
+  let look;
+  $('deck-find').textContent = 'Reading…';
+  try {
+    look = await (await api('/api/v1/decks/look', { method: 'POST', body: JSON.stringify({ url }) }, 'deck')).json();
+  } finally {
+    $('deck-find').textContent = 'Find tokens';
+  }
+  if (!look.entries.length) {
+    say('That deck makes no tokens.', 'error');
+    return;
+  }
+  deckView.look = look;
+  deckView.max = look.max;
+  $('deck-name').value = name ?? look.name;
+  $('deck-tokens').replaceChildren(...look.entries.map((e) => el('label', { className: 'deck-token' },
+    el('input', { type: 'checkbox', value: e.key, checked: e.wanted }),
+    el('img', { src: e.thumb ?? '', alt: '', loading: 'lazy', decoding: 'async', width: 146, height: 204 }),
+    el('span', { className: 'result-text' },
+      el('span', { className: 'result-name', textContent: e.name }),
+      el('span', { className: 'result-set', textContent: e.note })))));
+  countDeck();
+  $('deck-choice').hidden = false;
+  $('deck-legend').focus({ preventScroll: true });
+  $('deck-choice').scrollIntoView({ block: 'start', behavior: scrollStyle() });
+}
+
+$('deck-form').addEventListener('submit', action(() => lookAtDeck($('deck-url').value.trim()), $('deck-find')));
+$('deck-tokens').addEventListener('change', countDeck);
+for (const [id, on] of [['deck-all', true], ['deck-none', false]]) {
+  $(id).addEventListener('click', () => {
+    for (const box of $('deck-tokens').querySelectorAll('input')) box.checked = on;
+    countDeck();
+  });
+}
+$('deck-cancel').addEventListener('click', () => { closeDeck(); say(''); });
+$('deck-choice').addEventListener('submit', action(async () => {
+  const keys = [...$('deck-tokens').querySelectorAll('input:checked')].map((box) => box.value);
+  await api('/api/v1/decks', { method: 'POST', body: JSON.stringify({ url: deckView.look.url, name: $('deck-name').value.trim(), keys }) }, 'deck');
+  closeDeck();
+  $('deck-url').value = '';
+  await loadDecks();
+  say(`Queued ${plural(keys.length, 'token')}. Press Receive on the X3 when the deck is ready.`);
+}, $('deck-queue')));
+
+function deckRow(deck) {
+  const wanted = deck.tokens.filter((t) => t.state !== 'off');
+  const waiting = wanted.filter((t) => t.state === 'waiting').length;
+  const failed = wanted.filter((t) => t.state === 'failed').length;
+  const site = deck.source === 'moxfield' ? 'Moxfield' : 'Archidekt';
+  const state = [plural(wanted.length, 'token'),
+    waiting ? `preparing ${wanted.length - waiting - failed} of ${wanted.length}` : 'ready',
+    failed ? `${failed} couldn’t be prepared, Update tries again` : ''].filter(Boolean).join(' · ');
+  return el('li', { className: 'deck' },
+    el('div', {},
+      el('p', { className: 'job-title', textContent: deck.name }),
+      el('p', { className: 'job-meta' }, state, el('a', { href: deck.url, textContent: site }))),
+    el('div', { className: 'button-row' },
+      button('Update', async () => {
+        const { added, removed } = await (await api(`/api/v1/decks/${deck.id}/update`, { method: 'POST' }, 'deck')).json();
+        await loadDecks();
+        say(added || removed
+          ? `${deck.name}: ${added} new, ${removed} gone. The X3 gets only what changed.`
+          : `${deck.name} has the same tokens as before.`);
+      }),
+      button('Choose tokens', () => lookAtDeck(deck.url, deck.name)),
+      confirmButton('Remove', 'Remove deck?', async () => {
+        await api(`/api/v1/decks/${deck.id}`, { method: 'DELETE' }, 'deck');
+        await loadDecks();
+        say(`${deck.name} is removed. It leaves the X3 at the next Receive.`);
+      })));
+}
+
+let deckTimer = null;
+async function loadDecks() {
+  clearTimeout(deckTimer);
+  const text = await (await api('/api/v1/decks')).text();
+  const data = JSON.parse(text);
+  const waiting = data.decks.some((d) => d.tokens.some((t) => t.state === 'waiting'));
+  // Drawn again only when something changed, so a "Remove deck?" stays armed.
+  if (text !== deckView.signature) {
+    deckView.signature = text;
+    $('deck-list').replaceChildren(...data.decks.map(deckRow));
+    $('deck-list').hidden = !data.decks.length;
+    const count = data.decks.length ? `${data.decks.length} of ${data.max}` : '';
+    let where = '';
+    if (data.device?.current) where = data.decks.length ? 'On the X3' : '';
+    else if (waiting) where = 'Preparing';
+    else if (data.decks.length || data.device) where = 'Waiting for Receive';
+    $('decks-state').textContent = [count, where].filter(Boolean).join(' · ');
+  }
+  if (!document.hidden) {
+    const next = () => loadDecks().catch(() => { deckTimer = setTimeout(next, 30000); });
+    deckTimer = setTimeout(next, waiting ? 3000 : 30000);
+  }
 }
 
 /* Inbox: the newest ten, then older ones on request. */
@@ -450,8 +576,8 @@ function when(seconds) {
   return 'just now';
 }
 
-function button(text, onClick) {
-  const b = el('button', { type: 'button', className: 'quiet small', textContent: text });
+function button(text, onClick, className = 'quiet small') {
+  const b = el('button', { type: 'button', className, textContent: text });
   b.addEventListener('click', action(onClick, b));
   return b;
 }
@@ -525,10 +651,14 @@ function jobRow(job) {
   return li;
 }
 
-const inbox = { newest: [], older: [], more: false };
+const inbox = { newest: [], older: [], more: false, signature: '' };
 function render() {
   const seen = new Set();
   const jobs = [...inbox.newest, ...inbox.older].filter((j) => !seen.has(j.job) && seen.add(j.job));
+  // Drawn again only when something changed, so “Tap again to cancel” stays.
+  const signature = JSON.stringify([jobs, inbox.more, jobs.map((j) => when(j.created))]);
+  if (signature === inbox.signature) return;
+  inbox.signature = signature;
   $('jobs').replaceChildren(...jobs.map(jobRow));
   $('empty').hidden = jobs.length > 0;
   $('older').hidden = !inbox.more;
@@ -538,8 +668,8 @@ $('older').addEventListener('click', action(async () => {
   const last = inbox.older.at(-1) ?? inbox.newest.at(-1);
   if (!last) return;
   const page = await (await api(`/api/v1/jobs?limit=10&before=${encodeURIComponent(last.job)}`)).json();
-  inbox.older.push(...(page.jobs ?? []));
-  inbox.more = Boolean(page.more);
+  inbox.older.push(...page.jobs);
+  inbox.more = page.more;
   render();
 }, $('older')));
 
@@ -585,15 +715,23 @@ let timer = null;
 let delivered = 0;
 async function refresh() {
   clearTimeout(timer);
-  const page = await (await api('/api/v1/jobs?limit=10')).json();
-  inbox.newest = page.jobs ?? [];
-  if (!inbox.older.length) inbox.more = Boolean(page.more);
+  const later = (ms) => { if (!document.hidden) timer = setTimeout(() => refresh().catch(() => {}), ms); };
+  let page;
+  try {
+    page = await (await api('/api/v1/jobs?limit=10')).json();
+  } catch (error) {
+    later(30000);
+    throw error;
+  }
+  inbox.newest = page.jobs;
+  if (!inbox.older.length) inbox.more = page.more;
   render();
   // A token or picture the X3 confirmed joins the saved shelf.
   const done = inbox.newest.filter((j) => ['token', 'image'].includes(j.kind) && ['delivered', 'displayed'].includes(j.state)).length;
   if (done !== delivered) { delivered = done; loadSaved().catch(() => {}); }
   const busy = inbox.newest.some((j) => ['accepted', 'preparing', 'sending'].includes(j.state));
-  if (!document.hidden) timer = setTimeout(() => refresh().catch(() => {}), busy ? 4000 : 30000);
+  later(busy ? 4000 : 30000);
+  device().catch(() => {});
 }
 
 async function device() {
@@ -603,10 +741,12 @@ async function device() {
     : 'Your X3 hasn’t checked in yet.';
 }
 
-$('refresh').addEventListener('click', action(async () => { await refresh(); await loadSaved(); }, $('refresh')));
+$('refresh').addEventListener('click', action(async () => { await refresh(); await loadSaved(); await loadDecks(); }, $('refresh')));
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refresh().catch(() => {});
+  if (document.hidden) return;
+  refresh().catch(() => {});
+  loadDecks().catch(() => {});
 });
 refresh().catch((error) => say(error.message, 'error'));
 loadSaved().catch(() => {});
-device().catch(() => { $('device').textContent = 'Couldn’t check the reader.'; });
+loadDecks().catch(() => {});

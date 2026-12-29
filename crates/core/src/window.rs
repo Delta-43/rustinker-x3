@@ -53,7 +53,7 @@ impl<'b> Window<'b> {
         if buf.len() < MIN_WINDOW {
             return Err(Error::BufferTooSmall);
         }
-        if total > crate::text::MAX_TEXT {
+        if total > crate::reader::MAX_TEXT {
             return Err(Error::TooLarge);
         }
         Ok(Self {

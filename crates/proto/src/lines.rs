@@ -148,25 +148,12 @@ impl Hello<'_> {
     }
 }
 
-/// The payload format a job kind carries (`delete` carries none).
-pub fn format_of(kind: &str) -> Option<&'static str> {
-    match kind {
-        "token" => Some("tk1"),
-        "article" => Some("ar1"),
-        "image" => Some("im1"),
-        _ => None,
-    }
-}
-
 pub fn parse_time(bytes: &[u8]) -> Result<u64> {
     let f = fields::<3>(single(bytes, LINE_CAP)?)?;
     if f[0] != "ok" || f[1] != "1" {
         return Err(Error::Invalid);
     }
     number(key(f[2], "time=")?)
-}
-pub fn write_time(time: u64, out: &mut [u8]) -> Result<usize> {
-    formatted(out, format_args!("ok 1 time={time}\n"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,9 +321,4 @@ pub fn parse_error(bytes: &[u8]) -> Result<&str> {
         return Err(Error::Invalid);
     }
     Ok(f[1])
-}
-pub fn write_error(code: &str, out: &mut [u8]) -> Result<usize> {
-    let n = formatted(out, format_args!("error {code}\n"))?;
-    parse_error(&out[..n])?;
-    Ok(n)
 }

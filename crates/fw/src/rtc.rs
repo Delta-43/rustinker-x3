@@ -1,4 +1,5 @@
-//! I²C bus (SDA GPIO20, SCL GPIO0) bring-up: a bus scan and the DS3231 RTC.
+//! The I²C devices (SDA GPIO20, SCL GPIO0): the DS3231 clock, the BQ27220
+//! battery gauge, and the QMI8658 motion sensor, which is only switched off.
 use core::fmt::Write;
 use esp_hal::{Blocking, i2c::master::I2c};
 use x3_core::rtc::{ADDRESS, DateTime, OSF, REG_STATUS, REG_TIME};
@@ -161,101 +162,12 @@ pub fn battery(i2c: &mut I2c<'_, Blocking>, out: &mut impl Write) {
 }
 
 /// QMI8658 off: soft reset, then sensors and internal oscillator disabled
-/// (CTRL1 bit 0). `imu` resets it again before use.
+/// (CTRL1 bit 0).
 pub fn imu_off(i2c: &mut I2c<'_, Blocking>) {
     const ADDR: u8 = 0x6B;
     if i2c.write(ADDR, &[0x60, 0xB0]).is_ok() {
         esp_hal::delay::Delay::new().delay_millis(20);
         let _ = i2c.write(ADDR, &[0x08, 0x00]);
         let _ = i2c.write(ADDR, &[0x02, 0x01]);
-    }
-}
-
-/// QMI8658 accelerometer: checks WHO_AM_I, enables ±8 g at 125 Hz and
-/// prints one sample in milli-g. Configuration resets at power-off.
-pub fn imu(i2c: &mut I2c<'_, Blocking>, out: &mut impl Write) {
-    const ADDR: u8 = 0x6B;
-    const WHO_AM_I: u8 = 0x00;
-    const CTRL1: u8 = 0x02; // bit 6: address auto-increment
-    const CTRL2: u8 = 0x03; // accel: bits 6:4 range (010 = ±8 g), 3:0 ODR (6 = 125 Hz)
-    const CTRL7: u8 = 0x08; // bit 0: accel enable
-    const AX_L: u8 = 0x35;
-    let mut id = [0u8; 1];
-    if i2c.write_read(ADDR, &[WHO_AM_I], &mut id).is_err() {
-        let _ = writeln!(out, "imu: no answer at 0x6B");
-        return;
-    }
-    let _ = writeln!(out, "imu: WHO_AM_I 0x{:02X} (expect 0x05)", id[0]);
-    if id[0] != 0x05 {
-        return;
-    }
-    // Soft reset first: other firmware can leave the sensor in a mode (likely
-    // wake-on-motion via CTRL9) where data registers stop updating even
-    // though plain control writes read back fine.
-    const RESET: u8 = 0x60;
-    if i2c.write(ADDR, &[RESET, 0xB0]).is_err() {
-        let _ = writeln!(out, "imu: reset write failed");
-        return;
-    }
-    esp_hal::delay::Delay::new().delay_millis(50);
-    if i2c.write_read(ADDR, &[WHO_AM_I], &mut id).is_err() || id[0] != 0x05 {
-        let _ = writeln!(out, "imu: no WHO_AM_I after reset ({:02X})", id[0]);
-        return;
-    }
-    let setup = [(CTRL1, 0x40), (CTRL2, 0x26), (CTRL7, 0x01)];
-    for (reg, val) in setup {
-        if i2c.write(ADDR, &[reg, val]).is_err() {
-            let _ = writeln!(out, "imu: write 0x{reg:02X} failed");
-            return;
-        }
-    }
-    esp_hal::delay::Delay::new().delay_millis(50);
-    // Scale by the range the sensor reports, not the one requested: the
-    // first run read 4× high, so the CTRL2 write had not taken.
-    let mut ctrl = [0u8; 3];
-    if i2c.write_read(ADDR, &[CTRL1], &mut ctrl).is_err() {
-        let _ = writeln!(out, "imu: control read failed");
-        return;
-    }
-    let lsb_per_g: i32 = 16384 >> ((ctrl[1] >> 4) & 0x03);
-    let _ = writeln!(
-        out,
-        "imu: CTRL1 0x{:02X} CTRL2 0x{:02X} -> ±{} g",
-        ctrl[0],
-        ctrl[1],
-        2 << ((ctrl[1] >> 4) & 0x03)
-    );
-    let mut c7 = [0u8; 1];
-    let _ = i2c.write_read(ADDR, &[CTRL7], &mut c7);
-    let _ = writeln!(out, "imu: CTRL7 0x{:02X} (expect 0x01)", c7[0]);
-    let delay = esp_hal::delay::Delay::new();
-    for n in 0..5 {
-        // 0x2E STATUS0 (bit 0: new accel data), 0x30–0x32 sample timestamp,
-        // 0x35–0x3A accel X, Y, Z.
-        let mut st = [0u8; 1];
-        let mut ts = [0u8; 3];
-        let mut b = [0u8; 6];
-        if i2c.write_read(ADDR, &[0x2E], &mut st).is_err()
-            || i2c.write_read(ADDR, &[0x30], &mut ts).is_err()
-            || i2c.write_read(ADDR, &[AX_L], &mut b).is_err()
-        {
-            let _ = writeln!(out, "imu: read failed");
-            return;
-        }
-        let stamp = u32::from_le_bytes([ts[0], ts[1], ts[2], 0]);
-        let mg = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32 * 1000 / lsb_per_g;
-        let (x, y, z) = (mg(0), mg(2), mg(4));
-        let axis = [("x", x), ("y", y), ("z", z)]
-            .into_iter()
-            .max_by_key(|(_, v)| v.abs())
-            .map(|(n, v)| (n, if v < 0 { "-" } else { "+" }));
-        let _ = writeln!(
-            out,
-            "imu {n}: status 0x{:02X} stamp {stamp} x {x} y {y} z {z} mg; gravity {}{}",
-            st[0],
-            axis.map_or("?", |a| a.1),
-            axis.map_or("?", |a| a.0)
-        );
-        delay.delay_millis(100);
     }
 }

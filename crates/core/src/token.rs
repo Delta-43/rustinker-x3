@@ -16,8 +16,6 @@ use crate::{
 use x3_proto::payload::TokenHeader;
 
 pub const HEADER_LEN: usize = 16;
-/// Black and white only: black and dark grey are ink.
-pub const MONO: u8 = 0b0011;
 /// Grey base frame: everything but white is ink.
 pub const BASE: u8 = 0b0111;
 /// Grey low-bit plane (DTM1): dark grey only.
@@ -28,6 +26,8 @@ pub const HIGH: u8 = 0b0110;
 pub struct Decoder {
     header: TokenHeader,
     mask: u8,
+    /// Rows the picture moves up (`crate::tally::Fit`).
+    lift: usize,
     /// Next pixel index in payload order.
     at: usize,
 }
@@ -41,8 +41,15 @@ impl Decoder {
         Ok(Self {
             header,
             mask,
+            lift: 0,
             at: 0,
         })
+    }
+
+    /// Draws `rows` higher; what goes past the top edge is not drawn.
+    pub fn lifted(mut self, rows: usize) -> Self {
+        self.lift = rows;
+        self
     }
 
     pub fn header(&self) -> &TokenHeader {
@@ -86,7 +93,7 @@ impl Decoder {
                         (x, y)
                     };
                     debug_assert!(px < WIDTH && py < HEIGHT);
-                    frame.ink(px as i32, py as i32);
+                    frame.ink(px as i32, py as i32 - self.lift as i32);
                 }
                 self.at += 1;
             }

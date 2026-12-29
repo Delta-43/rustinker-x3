@@ -17,8 +17,6 @@ const TIMEOUT: Duration = Duration::from_millis(50);
 pub struct Out<'d> {
     usb: UsbSerialJtag<'d, Blocking>,
     stalled: bool,
-    received: u32,
-    last: [u8; 8],
 }
 
 impl<'d> Out<'d> {
@@ -26,8 +24,6 @@ impl<'d> Out<'d> {
         Self {
             usb,
             stalled: false,
-            received: 0,
-            last: [0; 8],
         }
     }
 
@@ -38,24 +34,7 @@ impl<'d> Out<'d> {
 
     /// One received byte, if the host sent any.
     pub fn read_byte(&mut self) -> Option<u8> {
-        let b = self.usb.read_byte().ok()?;
-        self.last[self.received as usize % 8] = b;
-        self.received = self.received.wrapping_add(1);
-        Some(b)
-    }
-
-    /// Bytes received since start, for bring-up diagnostics.
-    pub fn received(&self) -> u32 {
-        self.received
-    }
-
-    /// The last eight bytes received, oldest first.
-    pub fn last(&self) -> [u8; 8] {
-        let mut out = [0; 8];
-        for (i, b) in out.iter_mut().enumerate() {
-            *b = self.last[(self.received as usize + i) % 8];
-        }
-        out
+        self.usb.read_byte().ok()
     }
 
     fn put(&mut self, byte: u8) {

@@ -488,7 +488,7 @@ fn signed_access_tokens_require_correct_claims_and_algorithm() {
     let jwt = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(b"untrusted"),
+        &jsonwebtoken::EncodingKey::from_secret(b"untrusted").unwrap(),
     )
     .unwrap();
     assert!(
@@ -844,7 +844,9 @@ fn version_one_database_migrates_and_newer_is_refused() {
     let raw = rusqlite::Connection::open(&path).unwrap();
     raw.execute_batch(
         "ALTER TABLE jobs DROP COLUMN attempts; ALTER TABLE jobs DROP COLUMN retry_at;
-         ALTER TABLE jobs DROP COLUMN title; DROP TABLE saved; PRAGMA user_version=1;",
+         ALTER TABLE jobs DROP COLUMN title; DROP TABLE saved;
+         DROP TABLE deck_tokens; DROP TABLE decks; DROP TABLE deck_pictures; DROP TABLE deck_list;
+         PRAGMA user_version=1;",
     )
     .unwrap();
     drop(raw);
@@ -854,14 +856,15 @@ fn version_one_database_migrates_and_newer_is_refused() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
+    assert!(db.decks().unwrap().is_empty(), "version 6 adds decks");
     assert!(
         db.saved().unwrap().is_empty(),
         "version 4 adds the saved shelf"
     );
     db.lock()
         .unwrap()
-        .execute_batch("PRAGMA user_version=6")
+        .execute_batch("PRAGMA user_version=7")
         .unwrap();
     drop(db);
     assert_eq!(
@@ -1911,4 +1914,41 @@ async fn shortcut_bodies_from_the_guide_are_accepted() {
     )
     .await;
     assert_eq!(s, 202, "{}", String::from_utf8_lossy(&b));
+}
+
+#[tokio::test]
+async fn upstream_answers_say_whether_to_try_again() {
+    use axum::{http::StatusCode, routing::get};
+    let router = Router::new()
+        .route("/ok", get(|| async { "12345" }))
+        .route("/big", get(|| async { "123456" }))
+        .route("/gone", get(|| async { StatusCode::NOT_FOUND }))
+        .route("/down", get(|| async { StatusCode::BAD_GATEWAY }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let read = async |path: &str| {
+        let response = reqwest::get(format!("{base}/{path}")).await.unwrap();
+        x3_companion::upstream::bounded(response, 5)
+            .await
+            .map_err(|e| e.0)
+    };
+    assert_eq!(read("ok").await, Ok(b"12345".to_vec()));
+    assert_eq!(read("big").await, Err(413));
+    assert_eq!(read("gone").await, Err(404));
+    assert_eq!(read("down").await, Err(502));
+}
+#[tokio::test]
+async fn a_request_that_cannot_be_read_fails_and_does_not_hang() {
+    let dir = Temp::new();
+    let a = app(&dir.0.join("db"), 4 * 1024 * 1024);
+    let jobs = [submit(&a, &request()).await, submit_token(&a).await];
+    a.db.lock()
+        .unwrap()
+        .execute("UPDATE jobs SET canonical='{}'", [])
+        .unwrap();
+    for id in jobs {
+        assert!(server::prepare_one(&a).await.unwrap());
+        assert_eq!(a.db.job(&id).unwrap().state, "failed");
+    }
 }

@@ -2,7 +2,6 @@ use crate::Error;
 pub const WIDTH: usize = 792;
 pub const HEIGHT: usize = 528;
 pub const PIXELS: usize = WIDTH * HEIGHT;
-pub const PLANE_BYTES: usize = PIXELS / 8;
 
 fn length(pixels: usize, bpp: u8) -> Result<usize, Error> {
     if pixels == 0 || pixels > PIXELS || !matches!(bpp, 1 | 2) {

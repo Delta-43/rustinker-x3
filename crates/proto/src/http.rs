@@ -139,6 +139,37 @@ pub enum Route<'a> {
     Jobs,
     Payload(&'a str),
     Ack(&'a str),
+    /// Which deck list the device holds; the reply names the current one.
+    Decks,
+    /// The deck list, or a token picture it names, by SHA-256 (ADR 034).
+    DeckFile(&'a str),
+}
+impl Route<'_> {
+    /// The method and the path. The most body bytes it may carry come third.
+    fn head(self, path: &mut [u8; 112]) -> Result<(&'static str, &str, usize)> {
+        let (method, args, limit) = match self {
+            Route::Hello => ("POST", ("hello", "", ""), 161),
+            Route::Jobs => ("GET", ("jobs", "", ""), 0),
+            Route::Payload(id) => {
+                job_id(id)?;
+                ("GET", ("jobs/", id, "/payload"), 0)
+            }
+            Route::Ack(id) => {
+                job_id(id)?;
+                ("POST", ("jobs/", id, "/ack"), 193)
+            }
+            Route::Decks => ("POST", ("decks", "", ""), 193),
+            Route::DeckFile(sha) => {
+                crate::hash(sha)?;
+                ("GET", ("decks/", sha, ""), 0)
+            }
+        };
+        let n = formatted(
+            path,
+            format_args!("/device/v1/{}{}{}", args.0, args.1, args.2),
+        )?;
+        Ok((method, text(&path[..n])?, limit))
+    }
 }
 /// Writes the request head only. Caller sends exactly `body_length` bytes next.
 pub fn request(
@@ -149,36 +180,16 @@ pub fn request(
     out: &mut [u8],
 ) -> Result<usize> {
     token(bearer)?;
-    let (method, path, suffix) = match route {
-        Route::Hello => ("POST", "hello", ""),
-        Route::Jobs => ("GET", "jobs", ""),
-        Route::Payload(id) => {
-            job_id(id)?;
-            ("GET", id, "/payload")
-        }
-        Route::Ack(id) => {
-            job_id(id)?;
-            ("POST", id, "/ack")
-        }
-    };
-    let limit = match route {
-        Route::Hello => 161,
-        Route::Ack(_) => 193,
-        _ => 0,
-    };
+    let mut path = [0u8; 112];
+    let (method, path, limit) = route.head(&mut path)?;
     if body_length > limit || address.port == 0 {
         return Err(Error::Invalid);
     }
-    let prefix = if matches!(route, Route::Payload(_) | Route::Ack(_)) {
-        "jobs/"
-    } else {
-        ""
-    };
     let [a, b, c, d] = address.ip;
     formatted(
         out,
         format_args!(
-            "{method} /device/v1/{prefix}{path}{suffix} HTTP/1.1\r\nHost: {a}.{b}.{c}.{d}:{}\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {body_length}\r\n\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {a}.{b}.{c}.{d}:{}\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {body_length}\r\n\r\n",
             address.port
         ),
     )
@@ -205,32 +216,14 @@ pub fn signed_request(
     out: &mut [u8],
 ) -> Result<usize> {
     let (host, port) = (remote.host, remote.port);
-    let (method, path, suffix, prefix) = match route {
-        Route::Hello => ("POST", "hello", "", ""),
-        Route::Jobs => ("GET", "jobs", "", ""),
-        Route::Payload(id) => {
-            job_id(id)?;
-            ("GET", id, "/payload", "jobs/")
-        }
-        Route::Ack(id) => {
-            job_id(id)?;
-            ("POST", id, "/ack", "jobs/")
-        }
-    };
-    let limit = match route {
-        Route::Hello => 161,
-        Route::Ack(_) => 193,
-        _ => 0,
-    };
+    let mut path = [0u8; 112];
+    let (method, path, limit) = route.head(&mut path)?;
     if body.len() > limit || port == 0 {
         return Err(Error::Invalid);
     }
-    let mut full = [0u8; 96];
-    let n = formatted(&mut full, format_args!("/device/v1/{prefix}{path}{suffix}"))?;
-    let full = text(&full[..n])?;
     let nonce = nonce_hex(nonce);
     let nonce = text(&nonce)?;
-    let mac = crate::sign::request_mac(key, method, full, nonce, body);
+    let mac = crate::sign::request_mac(key, method, path, nonce, body);
     let mut mac_hex = [0u8; crate::sign::MAC_HEX];
     crate::sign::hex(&mac, &mut mac_hex);
     let mac_hex = text(&mac_hex)?;
@@ -247,21 +240,18 @@ pub fn signed_request(
         None => 0,
     };
     let gate = text(&gate[..gate_len])?;
-    let host_port = if port == 443 { None } else { Some(port) };
-    match host_port {
-        None => formatted(
-            out,
-            format_args!(
-                "{method} {full} HTTP/1.1\r\nHost: {host}\r\n{gate}X3-Nonce: {nonce}\r\nAuthorization: X3-HMAC {mac_hex}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            ),
+    // The default port stays out of `Host`.
+    let mut place = [0u8; 8];
+    let n = match port {
+        443 => 0,
+        p => formatted(&mut place, format_args!(":{p}"))?,
+    };
+    let place = text(&place[..n])?;
+    formatted(
+        out,
+        format_args!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}{place}\r\n{gate}X3-Nonce: {nonce}\r\nAuthorization: X3-HMAC {mac_hex}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+            body.len()
         ),
-        Some(p) => formatted(
-            out,
-            format_args!(
-                "{method} {full} HTTP/1.1\r\nHost: {host}:{p}\r\n{gate}X3-Nonce: {nonce}\r\nAuthorization: X3-HMAC {mac_hex}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            ),
-        ),
-    }
+    )
 }

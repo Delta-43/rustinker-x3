@@ -115,3 +115,16 @@ fn a_primed_debouncer_ignores_the_key_already_down_and_takes_the_next() {
     assert_eq!(d.feed(Some(Button::Back)), None);
     assert_eq!(d.feed(Some(Button::Back)), Some(Button::Back));
 }
+
+#[test]
+fn a_list_rolls_over_at_both_ends() {
+    use x3_core::buttons::roll;
+    assert_eq!([0, 1, 2].map(|i| roll(i, 3, true)), [1, 2, 0]);
+    assert_eq!([0, 1, 2].map(|i| roll(i, 3, false)), [2, 0, 1]);
+    // One entry, none, and a selection left past the end by a shorter list.
+    for forward in [true, false] {
+        assert_eq!(roll(0, 1, forward), 0);
+        assert_eq!(roll(0, 0, forward), 0);
+        assert!(roll(9, 3, forward) < 3);
+    }
+}

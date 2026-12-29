@@ -1,6 +1,7 @@
 //! Durable companion; independent public and device listeners.
 pub mod auth;
 pub mod db;
+pub mod decks;
 pub mod link;
 pub mod reader;
 pub mod server;

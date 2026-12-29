@@ -17,7 +17,6 @@ const FOOTER_H: i32 = 56;
 const ROW_H: i32 = 64;
 const ROW_H_BAR: i32 = 88;
 const ROW_H_CAPTION: i32 = 104;
-const BAR_H: i32 = 20;
 /// Centres of the four bottom buttons, left to right: Left, Right, Back,
 /// Confirm. Measured on a photo of the device (2026-10-31): two
 /// pill-shaped bars with a button at each end, so two pairs; each pair spread
@@ -112,11 +111,12 @@ fn ring(frame: &mut Frame<'_>, cx: i32, cy: i32, r: i32, t: i32, ink: bool) {
     }
 }
 
-/// The four home icons, 44 × 44, at `(x, y)`.
+/// The home icons, 44 × 44, at `(x, y)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Book,
     Token,
+    Picture,
     Receive,
     Device,
 }
@@ -138,6 +138,18 @@ fn icon(frame: &mut Frame<'_>, which: Icon, x: i32, y: i32, ink: bool) {
             for dy in -9i32..=9 {
                 let half = 9 - dy.abs();
                 fill(frame, x + 17 - half, y + 25 + dy, half * 2 + 1, 1, ink);
+            }
+        }
+        Icon::Picture => {
+            rframe(frame, x + 2, y + 5, 40, 34, 5, 3, ink);
+            disc(frame, x + 30, y + 15, 3, ink);
+            // Two hills, standing on the frame.
+            for (peak, top, left, right) in [(16, 17, 5, 27), (29, 24, 20, 39)] {
+                for yy in top..37 {
+                    let d = yy - top;
+                    let (a, b) = ((peak - d).max(left), (peak + d).min(right));
+                    fill(frame, x + a, y + yy, b - a + 1, 1, ink);
+                }
             }
         }
         Icon::Receive => {
@@ -163,7 +175,6 @@ pub struct Status<'a> {
     pub clock: &'a str,
     /// Battery charge, 0–100.
     pub battery: u8,
-    pub wifi: bool,
 }
 
 fn status_bar(frame: &mut Frame<'_>, style: &Style<'_>, st: &Status<'_>) {
@@ -181,22 +192,6 @@ fn status_bar(frame: &mut Frame<'_>, style: &Style<'_>, st: &Status<'_>) {
     let _ = core::fmt::write(&mut pct, format_args!("{}%", st.battery.min(100)));
     let pw = text_width(&style.body, pct.as_str());
     text(frame, &style.body, bx - 12 - pw, b, pct.as_str(), true);
-    if st.wifi {
-        // Three arcs over a dot, to the left of the percentage.
-        let cx = bx - 12 - pw - 34;
-        let cy = STATUS_H / 2 + 9;
-        disc(frame, cx, cy, 2, true);
-        for r in [8i32, 14, 20] {
-            for y in -r..0 {
-                for x in -r..=r {
-                    let d = x * x + y * y;
-                    if d <= r * r && d >= (r - 2) * (r - 2) && x.abs() <= -y {
-                        set(frame, cx + x, cy + y, true);
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Width of `s` in pixels.
@@ -327,7 +322,7 @@ impl Keys {
         confirm: false,
         side: false,
     };
-    /// Every key: lists and Home.
+    /// Every key: lists and Home, where Back refreshes the screen.
     pub const ALL: Self = Self {
         left: true,
         right: true,
@@ -335,8 +330,6 @@ impl Keys {
         confirm: true,
         side: true,
     };
-    /// Home: every key. Back refreshes the screen.
-    pub const HOME: Self = Self::ALL;
     /// Only Back.
     pub const BACK: Self = Self {
         back: true,
@@ -568,6 +561,123 @@ pub struct Hero<'a> {
     pub percent: u8,
 }
 
+/// Where the middle preview of the Tokens screen goes, and how far apart the
+/// previews are.
+const PREVIEW_X: i32 = (WIDTH as i32 - PREVIEW_W) / 2;
+const PREVIEW_Y: i32 = 290;
+const PREVIEW_W: i32 = crate::thumb::WIDTH as i32;
+const PREVIEW_H: i32 = crate::thumb::HEIGHT as i32;
+const PREVIEW_STEP: i32 = PREVIEW_W + 26;
+
+/// A deck on the Tokens screen.
+#[derive(Debug, Clone, Copy)]
+pub struct DeckCard<'a> {
+    pub name: &'a str,
+    pub caption: &'a str,
+}
+
+/// What a place in the token row shows. Its preview is drawn after, with
+/// `preview`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Nothing,
+    /// A token whose preview follows.
+    Picture,
+    /// A token that is not on the card yet.
+    Missing,
+    /// "Reset counts", after the last token.
+    Reset,
+}
+
+/// Everything on the Tokens screen but the previews.
+#[derive(Debug, Clone, Copy)]
+pub struct Carousel<'a> {
+    /// "Deck 2 of 3".
+    pub note: &'a str,
+    /// The deck before, the one in the middle, and the one after.
+    pub decks: [Option<DeckCard<'a>>; 3],
+    pub places: [Place; 3],
+    pub title: &'a str,
+    pub caption: &'a str,
+}
+
+/// The Tokens screen: decks along the top, moved with the side keys, and the
+/// tokens of the middle one below, moved with Left and Right.
+pub fn carousel(
+    frame: &mut Frame<'_>,
+    style: &Style<'_>,
+    st: &Status<'_>,
+    c: &Carousel<'_>,
+    keys: Keys,
+) {
+    header(frame, style, st, "Tokens", c.note);
+    footer(frame, keys);
+    let (w, h, top) = (360, 126, 136);
+    let x = (WIDTH as i32 - w) / 2;
+    for (i, deck) in c.decks.iter().enumerate() {
+        let Some(deck) = deck else { continue };
+        let x = x + (i as i32 - 1) * (w + 16);
+        let on = i != 1;
+        if on {
+            rframe(frame, x, top, w, h, 18, 3, true);
+        } else {
+            rrect(frame, x, top, w, h, 18, true);
+        }
+        let b = top + 20 + style.heading.ascent as i32;
+        text_fit(frame, &style.heading, x + 24, b, deck.name, w - 48, on);
+        let b = b - style.heading.descent as i32 + 8 + style.body.ascent as i32;
+        text_fit(frame, &style.body, x + 24, b, deck.caption, w - 48, on);
+    }
+    for (i, place) in c.places.iter().enumerate() {
+        let x = PREVIEW_X + (i as i32 - 1) * PREVIEW_STEP;
+        let words = match place {
+            Place::Nothing | Place::Picture => continue,
+            Place::Missing => "Receive again to get this one.",
+            Place::Reset => "Back to one of each token and no counters.",
+        };
+        rframe(frame, x, PREVIEW_Y, PREVIEW_W, PREVIEW_H, 14, 3, true);
+        if i == 1 {
+            wrapped_ink(
+                frame,
+                &style.body,
+                x + 24,
+                PREVIEW_Y + 90,
+                PREVIEW_W - 48,
+                words,
+                true,
+            );
+        }
+    }
+    let inner = WIDTH as i32 - 2 * MARGIN;
+    let mut line = |font: &Font<'_>, b: i32, s: &str| {
+        let w = text_width(font, s).min(inner);
+        text_fit(frame, font, (WIDTH as i32 - w) / 2, b, s, inner, true);
+    };
+    let b = PREVIEW_Y + PREVIEW_H + 12 + style.heading.ascent as i32;
+    line(&style.heading, b, c.title);
+    let b = b - style.heading.descent as i32 + 4 + style.body.ascent as i32;
+    line(&style.body, b, c.caption);
+}
+
+/// Copies part of a preview (`x3_core::thumb`) into the frame: `bytes` from
+/// offset `at` of the preview in `place` 0 to 2.
+pub fn preview(frame: &mut Frame<'_>, place: usize, at: usize, bytes: &[u8]) {
+    let x0 = PREVIEW_X + (place as i32 - 1) * PREVIEW_STEP;
+    for (i, b) in bytes.iter().enumerate() {
+        let (col, row) = (
+            (at + i) % crate::thumb::STRIDE,
+            (at + i) / crate::thumb::STRIDE,
+        );
+        if row >= crate::thumb::HEIGHT {
+            return;
+        }
+        for bit in 0..8 {
+            let x = x0 + (col * 8 + bit) as i32;
+            set(frame, x, PREVIEW_Y + row as i32, b & (0x80 >> bit) == 0);
+        }
+    }
+}
+
 /// One tile of the Home grid.
 #[derive(Debug, Clone, Copy)]
 pub struct Tile<'a> {
@@ -576,15 +686,16 @@ pub struct Tile<'a> {
     pub caption: &'a str,
 }
 
-/// The Home screen: status bar, a "continue reading" card and four tiles.
-/// `selected` 0 is the card; 1–4 are the tiles in reading order. `hero` is
-/// `None` when nothing is on the card yet.
+/// The Home screen: status bar, a "continue reading" card, the Tokens card
+/// and four tiles. `selected` 0 and 1 are the cards; 2–5 are the tiles in
+/// reading order. `hero` is `None` when nothing is on the card yet.
 #[allow(clippy::too_many_arguments)] // drawing: frame, style, data, geometry
 pub fn home(
     frame: &mut Frame<'_>,
     style: &Style<'_>,
     st: &Status<'_>,
     hero: Option<&Hero<'_>>,
+    tokens: &Tile<'_>,
     tiles: &[Tile<'_>; 4],
     selected: usize,
     keys: Keys,
@@ -593,56 +704,62 @@ pub fn home(
     status_bar(frame, style, st);
     footer(frame, keys);
     let inner = WIDTH as i32 - 2 * MARGIN;
-    // The card.
-    let (top, h) = (STATUS_H + 8, 204);
-    let on = selected != 0;
-    if on {
-        rframe(frame, MARGIN, top, inner, h, 18, 3, true);
-    } else {
-        rrect(frame, MARGIN, top, inner, h, 18, true);
-    }
+    let gap = 16;
+    let h = 137;
     let pad = 24;
-    let x = MARGIN + pad;
-    let room = inner - 2 * pad;
-    let eyebrow = if hero.is_some() {
-        "Continue reading"
-    } else {
-        "Nothing to read yet"
+    let (x, room) = (MARGIN + pad, inner - 2 * pad);
+    let mut card = |top: i32, on: bool| {
+        if on {
+            rframe(frame, MARGIN, top, inner, h, 18, 3, true);
+        } else {
+            rrect(frame, MARGIN, top, inner, h, 18, true);
+        }
     };
-    let b = top + 18 + style.body.ascent as i32;
-    text(frame, &style.body, x, b, eyebrow, on);
+    // The article you were reading.
+    let top = STATUS_H + 8;
+    let on = selected != 0;
+    card(top, on);
+    let second = top + h + gap;
+    card(second, selected != 1);
+    let b = top + 11 + style.body.ascent as i32;
     match hero {
         Some(hero) => {
-            let tb = b + style.body.line_height as i32 - style.body.ascent as i32
-                + 8
-                + style.heading.ascent as i32;
+            text(frame, &style.body, x, b, "Continue reading", on);
+            let w = text_width(&style.body, hero.caption);
+            text(frame, &style.body, x + room - w, b, hero.caption, on);
+            let tb = b - style.body.descent as i32 + 6 + style.heading.ascent as i32;
             text_fit(frame, &style.heading, x, tb, hero.title, room, on);
-            bar(frame, x, top + h - 76, room, 16, hero.percent, on);
-            let cb = top + h - 76 + 16 + 10 + style.body.ascent as i32;
-            text_fit(frame, &style.body, x, cb, hero.caption, room, on);
+            bar(frame, x, top + h - 34, room, 16, hero.percent, on);
         }
         None => {
-            let tb = b + style.body.line_height as i32 + 8;
+            text(frame, &style.body, x, b, "Nothing to read yet", on);
             wrapped_ink(
                 frame,
                 &style.body,
                 x,
-                tb - style.body.ascent as i32,
+                b - style.body.descent as i32 + 4,
                 room,
                 "Send an article from your phone, then choose Receive.",
                 on,
             );
         }
     }
+    // Tokens.
+    let on = selected != 1;
+    icon(frame, tokens.icon, x, second + (h - 44) / 2, on);
+    let tx = x + 44 + pad;
+    let lb = second + 24 + style.heading.ascent as i32;
+    text_fit(frame, &style.heading, tx, lb, tokens.label, room - 68, on);
+    let cb = lb - style.heading.descent as i32 + 8 + style.body.ascent as i32;
+    text_fit(frame, &style.body, tx, cb, tokens.caption, room - 68, on);
     // The tiles: two by two.
-    let gap = 16;
     let tw = (inner - gap) / 2;
     let th = 176;
-    let grid_top = top + h + gap;
+    let grid_top = second + h + gap;
     for (i, tile) in tiles.iter().enumerate() {
         let tx = MARGIN + (i as i32 % 2) * (tw + gap);
         let ty = grid_top + (i as i32 / 2) * (th + gap);
-        let on = selected != i + 1;
+        let on = selected != i + 2;
         if on {
             rframe(frame, tx, ty, tw, th, 18, 3, true);
         } else {
@@ -727,66 +844,6 @@ pub fn pairs(
     HEADER_H + items.len().min(fits) as i32 * h
 }
 
-/// One step of a Receive: what it is and how it went.
-#[derive(Debug, Clone, Copy)]
-pub struct Step<'a> {
-    pub label: &'a str,
-    pub state: &'a str,
-}
-
-/// The Receive screen: a progress bar (`done` of `total` items) over the
-/// steps so far, newest last.
-#[allow(clippy::too_many_arguments)] // drawing: frame, style, data, geometry
-pub fn receive(
-    frame: &mut Frame<'_>,
-    style: &Style<'_>,
-    st: &Status<'_>,
-    title: &str,
-    done: usize,
-    total: usize,
-    steps: &[Step<'_>],
-    keys: Keys,
-) {
-    header(frame, style, st, title, "");
-    footer(frame, keys);
-    let inner = WIDTH as i32 - 2 * MARGIN;
-    let top = HEADER_H + 16;
-    let pct = (done.min(total) * 100).checked_div(total).unwrap_or(0) as u8;
-    bar(frame, MARGIN, top, inner, BAR_H, pct, true);
-    let mut caption = NoteBuf::default();
-    let _ = core::fmt::write(&mut caption, format_args!("{done} of {total}"));
-    let b = top + BAR_H + 12 + style.body.ascent as i32;
-    text(frame, &style.body, MARGIN, b, caption.as_str(), true);
-    let list_top = top + BAR_H + 12 + style.body.line_height as i32 + 16;
-    let h = 56;
-    let fits = ((HEIGHT as i32 - FOOTER_H - list_top) / h).max(0) as usize;
-    // Show the newest steps when there are more than fit.
-    let skip = steps.len().saturating_sub(fits);
-    for (n, s) in steps.iter().skip(skip).enumerate() {
-        let y = list_top + n as i32 * h;
-        let b = centred(&style.body, y, h);
-        let sw = text_width(&style.body, s.state);
-        text(
-            frame,
-            &style.body,
-            WIDTH as i32 - MARGIN - sw,
-            b,
-            s.state,
-            true,
-        );
-        text_fit(
-            frame,
-            &style.body,
-            MARGIN,
-            b,
-            s.label,
-            inner - sw - 16,
-            true,
-        );
-        fill(frame, MARGIN, y + h - 1, inner, 1, true);
-    }
-}
-
 /// Plain wrapped text for messages. Breaks at spaces; very long words are cut.
 fn wrapped(frame: &mut Frame<'_>, font: &Font<'_>, x: i32, top: i32, width: i32, s: &str) {
     wrapped_ink(frame, font, x, top, width, s, true);
@@ -811,7 +868,8 @@ fn wrapped_ink(
             let mut w = 0;
             for (i, c) in para[start..].char_indices() {
                 w += font.advance(c) as i32;
-                if w > width {
+                // At least one character a line, however wide it is.
+                if w > width && i > 0 {
                     break;
                 }
                 end = start + i + c.len_utf8();
@@ -822,9 +880,7 @@ fn wrapped_ink(
             let cut = if end >= para.len() {
                 para.len()
             } else {
-                last_space
-                    .filter(|&s| s > start)
-                    .unwrap_or(end.max(start + 1))
+                last_space.filter(|&s| s > start).unwrap_or(end)
             };
             text(frame, font, x, y, para[start..cut].trim_end(), ink);
             y += font.line_height as i32;
@@ -1016,7 +1072,6 @@ mod tests {
     const STAT: Status<'static> = Status {
         clock: "14:07",
         battery: 50,
-        wifi: true,
     };
 
     fn row(title: &str) -> Row<'_> {
@@ -1105,24 +1160,19 @@ mod tests {
             &[(long_ref, long_ref); 30],
             Keys::BACK,
         );
-        let steps = [Step {
-            label: &long_word,
-            state: "ok",
-        }; 40];
-        receive(&mut f, &st, &stat, "R", 9, 3, &steps, Keys::NONE);
-        receive(&mut f, &st, &stat, "R", 0, 0, &[], Keys::NONE);
+        // Narrower than one character: still one a line, never a split one.
+        wrapped(&mut f, &st.body, 0, 0, 1, "ąę 😀ż");
         // Emoji and a missing glyph fall back instead of failing.
         message(&mut f, &st, &stat, "😀", "😀 \u{0}\u{fffd}", Keys::BACK);
     }
 
     #[test]
     fn progress_bar_fills_in_proportion() {
-        let st = style();
-        let stat = STAT;
         let mut buf = vec![0u8; FRAME_LEN];
         let mut f = Frame(buf.as_mut_slice().try_into().unwrap());
-        receive(&mut f, &st, &stat, "R", 1, 2, &[], Keys::NONE);
-        let y = HEADER_H as usize + 16 + BAR_H as usize / 2;
+        f.clear();
+        bar(&mut f, MARGIN, 100, WIDTH as i32 - 2 * MARGIN, 20, 50, true);
+        let y = 110;
         let inked = (MARGIN as usize + 3..WIDTH - MARGIN as usize - 3)
             .filter(|&x| f.is_ink(x, y))
             .count();
@@ -1154,14 +1204,23 @@ mod tests {
         let mut buf = vec![0u8; FRAME_LEN];
         let mut f = Frame(buf.as_mut_slice().try_into().unwrap());
         for sel in 0..8 {
-            home(&mut f, &st, &stat, Some(&hero), &tiles, sel, Keys::HOME);
-            home(&mut f, &st, &stat, None, &tiles, sel, Keys::HOME);
+            home(
+                &mut f,
+                &st,
+                &stat,
+                Some(&hero),
+                &tiles[0],
+                &tiles,
+                sel,
+                Keys::ALL,
+            );
+            home(&mut f, &st, &stat, None, &tiles[0], &tiles, sel, Keys::ALL);
         }
-        // Tile 2 (index 1 + 1) selected: its body is solid ink, tile 1's is not.
-        home(&mut f, &st, &stat, None, &tiles, 2, Keys::HOME);
+        // Tile 2 (index 1 + 2) selected: its body is solid ink, tile 1's is not.
+        home(&mut f, &st, &stat, None, &tiles[0], &tiles, 3, Keys::ALL);
         let inner = WIDTH as i32 - 2 * MARGIN;
         let tw = (inner - 16) / 2;
-        let grid_top = (STATUS_H + 8 + 204 + 16) as usize;
+        let grid_top = (STATUS_H + 8 + 2 * (137 + 16)) as usize;
         let second_x = (MARGIN + tw + 16 + tw - 12) as usize;
         assert_eq!(ink_in(&f, second_x, grid_top + 100, 8, 20), 8 * 20);
         assert_eq!(

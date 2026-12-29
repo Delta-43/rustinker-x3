@@ -33,3 +33,8 @@ refers to them by number. Each says what was chosen and why.
 | 028 | **Pictures:** an `image` job kind (`im1`, laid out as `tk1`) for your own images; tokens and pictures share one Pictures list. |
 | 029 | **Companion page:** an inbox of the newest 10, a saved shelf of the last 50 tokens and pictures with Send again, and a tokens-only ranked search. |
 | 030 | **Scryfall rules:** per-endpoint rate limits, a 24 h cache, whole cards only (never cropped), a credit line on the page. Greys are shown on each user's own device, as a personal display. |
+| 031 | **Dependency update, December 2026.** Host crates updated for six security advisories; the ESP crates stay on the esp-hal 1.1 set until esp-radio 1.0 is stable. CI checks advisories every Monday. |
+| 032 | **Open picture stays through sleep:** a picture you opened, or one a Receive just showed, is left on the screen instead of the sleep screen. Lists roll over at both ends. |
+| 033 | **Token counts:** a token sits at the top edge, with tokens in play and +1/+1 counters in a strip below it. The strip updates in about a second beside the grey picture; the counts stay on the card. |
+| 034 | **Decks:** a Moxfield or Archidekt link brings all of a deck's tokens. The X3 keeps a copy of the companion's deck list (10 decks, 40 tokens each) and fetches only the pictures it lacks. Counts are kept per deck. Tokens and pictures have their own places. |
+| 035 | **Built for size, one key reader:** `opt-level = "s"` with fat LTO, the drawing crate at level 3. Functions that own a screen buffer are never inlined, and a tool checks it. All screens read the keys the same way, so a held key cannot answer a question it has just opened. Previews on the companion use the device's drawing code. |

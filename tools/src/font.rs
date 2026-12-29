@@ -28,7 +28,8 @@ pub fn charset() -> impl Iterator<Item = char> {
 /// Coverage at or above this (0–255) becomes ink.
 pub const THRESHOLD: u8 = 110;
 
-pub fn rasterise(ttf: &[u8], px: f32) -> Result<Vec<u8>, String> {
+/// `only` keeps just these characters (a small font for one screen part).
+pub fn rasterise(ttf: &[u8], px: f32, only: Option<&str>) -> Result<Vec<u8>, String> {
     if !(8.0..=96.0).contains(&px) {
         return Err("size must be 8 to 96 px".into());
     }
@@ -40,7 +41,7 @@ pub fn rasterise(ttf: &[u8], px: f32) -> Result<Vec<u8>, String> {
     let mut table = Vec::new();
     let mut bitmaps = Vec::new();
     let mut count: u16 = 0;
-    for c in charset() {
+    for c in charset().filter(|&c| only.is_none_or(|o| o.contains(c))) {
         // Index 0 is .notdef: skip characters the font does not have.
         if font.lookup_glyph_index(c) == 0 && c != ' ' {
             continue;

@@ -1,13 +1,18 @@
-//! Raw button readings for calibration. The bottom four buttons are
-//! a resistor ladder on GPIO1, the side two on GPIO2 (both ADC1, 11 dB);
-//! power is GPIO3, pulled up, low when pressed. Pins use esp-hal's basic
-//! offset calibration: without it the readings carried a ~1636-count offset
-//! that pushed Back and Confirm past full scale (test unit, 2026-10-27).
+//! The buttons. The bottom four are a resistor ladder on GPIO1, the side two
+//! on GPIO2 (both ADC1, 11 dB); power is GPIO3, pulled up, low when pressed.
+//! Pins use esp-hal's basic offset calibration: without it the readings
+//! carried a ~1636-count offset that pushed Back and Confirm past full scale
+//! (test unit, 2026-10-27).
+//!
+//! There is one debouncer for the whole firmware, fed by the loops that wait
+//! for a key and by the panel's busy wait. So a key that stays down never
+//! counts twice, on whatever screen it ends up, and a press made during a
+//! refresh is kept for the next `key`.
 use core::cell::RefCell;
 use esp_hal::time::{Duration, Instant};
 use esp_hal::{
     Blocking,
-    analog::adc::{Adc, AdcCalBasic, AdcPin},
+    analog::adc::{Adc, AdcCalBasic, AdcChannel, AdcPin},
     delay::Delay,
     gpio::Input,
     peripherals::{ADC1, GPIO1, GPIO2},
@@ -16,116 +21,75 @@ use x3_core::buttons::{Button, Debouncer, decode};
 
 /// The buttons, shared by the main loop and the panel's busy wait. The
 /// ESP32-C3 has one core and no interrupt touches this, so only the main
-/// task ever reaches it; the `RefCell`s catch any re-entry.
-struct Global {
-    buttons: RefCell<Option<Buttons<'static>>>,
-    latch: RefCell<Latch>,
-}
+/// task ever reaches it; the `RefCell` catches any re-entry.
+struct Global(RefCell<Option<State>>);
 // SAFETY: single core, used only from the main task, never from an interrupt.
 unsafe impl Sync for Global {}
 
-static GLOBAL: Global = Global {
-    buttons: RefCell::new(None),
-    latch: RefCell::new(Latch {
-        debounce: Debouncer::primed(None),
-        pressed: None,
-        replay: 0,
-        last_poll: None,
-    }),
-};
+static GLOBAL: Global = Global(RefCell::new(None));
 
-/// A press made while the panel was busy, kept for the screen to read.
-struct Latch {
+struct State {
+    buttons: Buttons<'static>,
     debounce: Debouncer,
-    pressed: Option<Button>,
-    /// Samples left to replay it (a debouncer wants it stable twice).
-    replay: u8,
-    last_poll: Option<Instant>,
+    /// The first press made while the panel was busy.
+    waiting: Option<Button>,
+    last_poll: Instant,
 }
 
-/// Hands the buttons to the shared slot. Call once at start-up.
-pub fn install(b: Buttons<'static>) {
-    *GLOBAL.buttons.borrow_mut() = Some(b);
+/// Hands the buttons over. Call once at start-up. What is down now does not
+/// count: the Power press that woke the chip must not send it back to sleep.
+pub fn install(mut buttons: Buttons<'static>) {
+    let debounce = Debouncer::primed(buttons.sample().down());
+    *GLOBAL.0.borrow_mut() = Some(State {
+        buttons,
+        debounce,
+        waiting: None,
+        last_poll: Instant::now(),
+    });
 }
 
-/// What the rest of the firmware holds: reads go through the shared slot.
-pub struct Handle;
+/// One raw sample.
+pub fn sample() -> Sample {
+    let mut g = GLOBAL.0.borrow_mut();
+    g.as_mut().map_or(Sample::NONE, |s| s.buttons.sample())
+}
 
-impl Handle {
-    /// One sample. A press caught during a refresh comes first, as if it
-    /// were held for `STABLE` samples; then the real buttons.
-    pub fn sample(&mut self) -> Sample {
-        {
-            let mut l = GLOBAL.latch.borrow_mut();
-            if l.replay > 0
-                && let Some(b) = l.pressed
-            {
-                l.replay -= 1;
-                if l.replay == 0 {
-                    l.pressed = None;
-                }
-                return synthetic(b);
-            }
-        }
-        real()
+/// Reads the buttons once: a new press, if there is one. Anything held down
+/// counts as activity.
+pub fn key(power: &mut crate::power::Power<'_>) -> Option<Button> {
+    let mut g = GLOBAL.0.borrow_mut();
+    let s = g.as_mut()?;
+    if let Some(b) = s.waiting.take() {
+        power.activity();
+        return Some(b);
     }
+    let down = s.buttons.sample().down();
+    if down.is_some() {
+        power.activity();
+    }
+    s.debounce.feed(down)
 }
 
-fn real() -> Sample {
-    GLOBAL
-        .buttons
-        .borrow_mut()
-        .as_mut()
-        .map_or(Sample::NONE, Buttons::sample)
-}
-
-/// A refresh is starting: whatever is down now does not count.
-pub fn wait_begin() {
-    let s = real();
-    let mut l = GLOBAL.latch.borrow_mut();
-    l.debounce = Debouncer::primed(decode(s.bottom, s.side, s.power_pressed));
-    l.last_poll = Some(Instant::now());
+/// Drops a press made during the last refresh. For a question that deletes
+/// or starts something: the answer must come after it is on the glass.
+pub fn forget() {
+    if let Some(s) = GLOBAL.0.borrow_mut().as_mut() {
+        s.waiting = None;
+    }
 }
 
 /// Called from the panel's busy wait: every 10 ms, read the buttons and keep
 /// the first new press.
 pub fn wait_poll() {
-    let now = Instant::now();
-    if GLOBAL
-        .latch
-        .borrow()
-        .last_poll
-        .is_some_and(|t| now - t < Duration::from_millis(10))
-    {
+    let mut g = GLOBAL.0.borrow_mut();
+    let Some(s) = g.as_mut() else { return };
+    if s.last_poll.elapsed() < Duration::from_millis(10) {
         return;
     }
-    let s = real();
-    let mut l = GLOBAL.latch.borrow_mut();
-    l.last_poll = Some(now);
-    if let Some(b) = l.debounce.feed(decode(s.bottom, s.side, s.power_pressed))
-        && l.pressed.is_none()
-    {
-        l.pressed = Some(b);
-        l.replay = x3_core::buttons::STABLE;
-    }
-}
-
-/// Raw readings that decode as `b` (the middle of each ladder band).
-fn synthetic(b: Button) -> Sample {
-    let (bottom, side, power_pressed) = match b {
-        Button::Left => (3500, 4095, false),
-        Button::Right => (2500, 4095, false),
-        Button::Back => (1400, 4095, false),
-        Button::Confirm => (300, 4095, false),
-        Button::Up => (4095, 2000, false),
-        Button::Down => (4095, 500, false),
-        Button::Power => (4095, 4095, true),
-    };
-    Sample {
-        bottom: Some(bottom),
-        side: Some(side),
-        power_pressed,
-    }
+    s.last_poll = Instant::now();
+    let down = s.buttons.sample().down();
+    let pressed = s.debounce.feed(down);
+    s.waiting = s.waiting.or(pressed);
 }
 
 pub struct Buttons<'d> {
@@ -150,6 +114,11 @@ impl Sample {
         side: None,
         power_pressed: false,
     };
+
+    /// The button that is down, if any.
+    pub fn down(&self) -> Option<Button> {
+        decode(self.bottom, self.side, self.power_pressed)
+    }
 }
 
 impl<'d> Buttons<'d> {
@@ -167,49 +136,27 @@ impl<'d> Buttons<'d> {
         }
     }
 
-    /// One reading per ladder. esp-hal notes the ADC can miss a one-shot
-    /// start that comes too soon after the last conversion, which returned
-    /// stale values from the other channel. So: 20 µs gaps, and the first
-    /// conversion after switching channels is discarded.
+    /// One reading per ladder.
     pub fn sample(&mut self) -> Sample {
-        let bottom = self.read_bottom();
-        let side = self.read_side();
         Sample {
-            bottom,
-            side,
+            bottom: read(&mut self.adc, &mut self.bottom),
+            side: read(&mut self.adc, &mut self.side),
             power_pressed: self.power.is_low(),
         }
     }
+}
 
-    fn read_bottom(&mut self) -> Option<u16> {
-        let delay = Delay::new();
-        let mut value = None;
-        for _ in 0..2 {
-            delay.delay_micros(20);
-            value = None;
-            for _ in 0..10_000 {
-                if let Ok(v) = self.adc.read_oneshot(&mut self.bottom) {
-                    value = Some(v);
-                    break;
-                }
-            }
-        }
-        value
+/// esp-hal notes the ADC can miss a one-shot start that comes too soon after
+/// the last conversion, which returned stale values from the other channel.
+/// So: 20 µs gaps, and the first conversion after switching is discarded.
+fn read<'d, P: AdcChannel>(
+    adc: &mut Adc<'d, ADC1<'d>, Blocking>,
+    pin: &mut AdcPin<P, ADC1<'d>, AdcCalBasic<ADC1<'d>>>,
+) -> Option<u16> {
+    let mut value = None;
+    for _ in 0..2 {
+        Delay::new().delay_micros(20);
+        value = (0..10_000).find_map(|_| adc.read_oneshot(pin).ok());
     }
-
-    fn read_side(&mut self) -> Option<u16> {
-        let delay = Delay::new();
-        let mut value = None;
-        for _ in 0..2 {
-            delay.delay_micros(20);
-            value = None;
-            for _ in 0..10_000 {
-                if let Ok(v) = self.adc.read_oneshot(&mut self.side) {
-                    value = Some(v);
-                    break;
-                }
-            }
-        }
-        value
-    }
+    value
 }

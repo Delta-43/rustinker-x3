@@ -8,8 +8,6 @@ rust-version.workspace = true
 
 [features]
 default = []
-# Heap use is confined to the unexecuted stack compatibility probe.
-link-proof = []
 
 [[bin]]
 name = "fw"
@@ -36,4 +34,4 @@ embedded-hal = { version = "=1.0.0" }
 embedded-tls = { version = "=0.19.0", default-features = false }
 rand_core = { version = "=0.6.4", default-features = false }
 embassy-futures = { version = "=0.1.2" }
-embassy-time = { version = "=0.5.1" }
+embassy-time = { version = "=0.5.2" }

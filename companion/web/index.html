@@ -14,7 +14,7 @@
 <div class="page">
 <header class="masthead">
   <h1>Send something to your X3</h1>
-  <p class="lead">Articles, tokens and pictures wait here until you press Receive on the X3.</p>
+  <p class="lead">Articles, decks, tokens and pictures wait here until you press Receive on the X3.</p>
   <p class="device"><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M11 17a1 1 0 1 0 2 0a1 1 0 0 0-2 0"/></g></svg><span id="device">Checking the reader…</span></p>
 </header>
 
@@ -25,8 +25,8 @@
     <legend class="visually-hidden">What to send</legend>
     <label><input type="radio" name="mode" value="link" checked><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m9 15l6-6m-4-3l.463-.536a5 5 0 0 1 7.071 7.072L18 13m-5 5l-.397.534a5.07 5.07 0 0 1-7.127 0a4.97 4.97 0 0 1 0-7.071L6 11"/></svg>Link</label>
     <label><input type="radio" name="mode" value="paste"><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2M9 9h1m-1 4h6m-6 4h6"/></g></svg>Text</label>
-    <label><input type="radio" name="mode" value="token"><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m3.604 7.197l7.138-3.109a.96.96 0 0 1 1.27.527l4.924 11.902a1 1 0 0 1-.514 1.304L9.285 20.93a.96.96 0 0 1-1.271-.527L3.09 8.5a1 1 0 0 1 .514-1.304zM15 4h1a1 1 0 0 1 1 1v3.5M20 6q.396.168.768.315a1 1 0 0 1 .53 1.311L19 13"/></svg>Token</label>
-    <label><input type="radio" name="mode" value="picture"><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M15 8h.01M3 6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z"/><path d="m3 16l5-5c.928-.893 2.072-.893 3 0l5 5"/><path d="m14 14l1-1c.928-.893 2.072-.893 3 0l3 3"/></g></svg>Picture</label>
+    <label><input type="radio" name="mode" value="token"><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m3.604 7.197l7.138-3.109a.96.96 0 0 1 1.27.527l4.924 11.902a1 1 0 0 1-.514 1.304L9.285 20.93a.96.96 0 0 1-1.271-.527L3.09 8.5a1 1 0 0 1 .514-1.304zM15 4h1a1 1 0 0 1 1 1v3.5M20 6q.396.168.768.315a1 1 0 0 1 .53 1.311L19 13"/></svg>Tokens</label>
+    <label><input type="radio" name="mode" value="picture"><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M15 8h.01M3 6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z"/><path d="m3 16l5-5c.928-.893 2.072-.893 3 0l5 5"/><path d="m14 14l1-1c.928-.893 2.072-.893 3 0l3 3"/></g></svg>Pictures</label>
   </fieldset>
 
   <form id="link-form" class="panel" data-mode="link">
@@ -66,6 +66,41 @@
   </form>
 
   <div id="token-panel" class="panel" data-mode="token" hidden>
+    <section class="decks" aria-labelledby="decks-title">
+      <div class="decks-head">
+        <h3 id="decks-title">Decks</h3>
+        <p id="decks-state" class="hint"></p>
+      </div>
+      <ul id="deck-list" class="deck-list" hidden></ul>
+      <form id="deck-form" class="field">
+        <label for="deck-url">Add a deck</label>
+        <div class="row">
+          <input id="deck-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="500" placeholder="https://moxfield.com/decks/…">
+          <button class="secondary" type="submit" id="deck-find">Find tokens</button>
+        </div>
+        <p class="hint">A public deck on <a href="https://moxfield.com">Moxfield</a> or <a href="https://archidekt.com">Archidekt</a>. The companion finds the tokens it makes.</p>
+      </form>
+      <form id="deck-choice" class="deck-choice" hidden>
+        <div class="field">
+          <label for="deck-name">Name on the X3</label>
+          <input id="deck-name" type="text" maxlength="60" autocomplete="off">
+        </div>
+        <fieldset class="field">
+          <legend id="deck-legend" tabindex="-1">Tokens</legend>
+          <p class="hint">Untick what you don’t need, then queue the deck.</p>
+          <div class="button-row">
+            <button class="quiet small" type="button" id="deck-all">Tick all</button>
+            <button class="quiet small" type="button" id="deck-none">Untick all</button>
+          </div>
+          <div id="deck-tokens" class="deck-tokens"></div>
+        </fieldset>
+        <div class="button-row">
+          <button class="primary" type="submit" id="deck-queue">Queue deck</button>
+          <button class="quiet" type="button" id="deck-cancel">Cancel</button>
+        </div>
+      </form>
+    </section>
+    <h3 class="single-title">Single tokens</h3>
     <section class="saved" data-kind="token" aria-labelledby="saved-token-title" hidden>
       <h3 id="saved-token-title">Saved tokens</h3>
     </section>
@@ -141,7 +176,7 @@
     <button class="quiet" type="button" id="refresh"><svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4m-4 4a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>Refresh</button>
   </div>
   <ol id="jobs" class="jobs"></ol>
-  <p id="empty" class="empty" hidden>Nothing here yet. Queue an article, a token or a picture, and it waits here for the X3.</p>
+  <p id="empty" class="empty" hidden>Nothing here yet. Queue an article, a deck, a token or a picture, and it waits here for the X3.</p>
   <button class="quiet older" type="button" id="older" hidden>Show older</button>
 </section>
 </main>

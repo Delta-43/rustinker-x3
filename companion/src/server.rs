@@ -2,10 +2,11 @@ use crate::{
     Error, Result,
     auth::Auth,
     db::{Database, Submission},
+    decks::{self, DeckRequest, LookRequest, Sites},
     hash, invalid,
     link::{self, Fetcher, Links},
     now,
-    upstream::{Scryfall, Source, TokenSpec},
+    upstream::{Scryfall, Shape, Source, TokenSpec},
 };
 use axum::{
     Json, Router,
@@ -18,13 +19,16 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 #[derive(Clone)]
 pub struct App {
     pub db: Arc<Database>,
     pub auth: Arc<Auth>,
     pub source: Arc<dyn Source>,
     pub links: Arc<dyn Links>,
+    pub sites: Arc<dyn Sites>,
+    /// Decks looked at lately (ADR 034).
+    pub recent: Arc<decks::Recent>,
     pub conversions: Arc<Semaphore>,
     /// Optional private folder for fonts that may not be redistributed.
     pub fonts: Option<std::path::PathBuf>,
@@ -34,6 +38,8 @@ pub struct App {
 /// Nonces remembered. A replayed request older than this is possible only after
 /// that many newer requests, or a restart; every route is idempotent.
 const NONCE_MEMORY: usize = 1024;
+/// Longest line the device sends (PROTOCOL.md) and its line break.
+const DEVICE_BODY: usize = 193;
 impl App {
     pub fn new(db: Arc<Database>, auth: Auth) -> Result<Self> {
         Ok(Self {
@@ -41,43 +47,47 @@ impl App {
             auth: Arc::new(auth),
             source: Arc::new(Scryfall::new()?),
             links: Arc::new(Fetcher::new()?),
+            sites: Arc::new(decks::Web::new()?),
+            recent: Arc::default(),
             conversions: Arc::new(Semaphore::new(2)),
             fonts: None,
             nonces: Arc::default(),
         })
     }
+    /// A place in the converter; `busy` if none is free soon.
+    async fn permit(&self) -> Result<OwnedSemaphorePermit> {
+        let free = self.conversions.clone().acquire_owned();
+        match tokio::time::timeout(Duration::from_millis(250), free).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(Error(503, "busy")),
+        }
+    }
     /// Converts an uploaded picture (ADR 028) with the token converter.
-    pub async fn picture(&self, spec: ImageSpec, bytes: axum::body::Bytes) -> Result<Vec<u8>> {
-        let permit = tokio::time::timeout(
-            Duration::from_millis(250),
-            self.conversions.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| Error(503, "busy"))?
-        .map_err(|_| Error(503, "busy"))?;
-        tokio::task::spawn_blocking(move || {
+    pub async fn picture(&self, spec: Shape, bytes: axum::body::Bytes) -> Result<Vec<u8>> {
+        let permit = self.permit().await?;
+        blocking(move || {
             let _permit = permit;
             spec.convert(&bytes)
         })
         .await
-        .map_err(|_| Error(422, "conversion_failed"))?
     }
     pub async fn token(&self, spec: TokenSpec) -> Result<Vec<u8>> {
-        let permit = tokio::time::timeout(
-            Duration::from_millis(250),
-            self.conversions.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| Error(503, "busy"))?
-        .map_err(|_| Error(503, "busy"))?;
+        let permit = self.permit().await?;
         let image = self.source.image(&spec).await?;
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let _permit = permit;
-            spec.convert(&image)
+            spec.shape.convert(&image)
         })
         .await
-        .map_err(|_| Error(422, "conversion_failed"))?
     }
+}
+/// Runs slow work away from the threads that answer requests.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| Error(422, "conversion_failed"))?
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,8 +130,10 @@ impl TokenRequest {
         TokenSpec {
             scryfall_id: self.scryfall_id.clone(),
             face: self.face,
-            fit: self.fit.clone(),
-            orientation: self.orientation.clone(),
+            shape: Shape {
+                fit: self.fit.clone(),
+                orientation: self.orientation.clone(),
+            },
         }
     }
 }
@@ -183,33 +195,36 @@ pub fn public(app: App) -> Router {
         .route("/api/v1/saved/{id}", delete(forget))
         .route("/api/v1/saved/{id}/preview.png", get(saved_preview))
         .route("/api/v1/saved/{id}/send", post(send_again))
+        .route("/api/v1/decks", get(deck_list).post(deck))
+        .route("/api/v1/decks/look", post(deck_look))
+        .route("/api/v1/decks/{id}", delete(deck_remove))
+        .route("/api/v1/decks/{id}/update", post(deck_update))
         .route("/api/v1/device", get(device_info))
         .fallback(|| async { Error(404, "not_found") })
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), public_auth))
         .with_state(app)
 }
-pub fn device(app: App) -> Router {
+fn device_routes() -> Router<App> {
     Router::new()
         .route("/device/v1/hello", post(hello))
         .route("/device/v1/jobs", get(device_jobs))
         .route("/device/v1/jobs/{job}/payload", get(payload))
         .route("/device/v1/jobs/{job}/ack", post(ack))
+        .route("/device/v1/decks", post(device_decks))
+        .route("/device/v1/decks/{sha}", get(device_deck_file))
         .fallback(|| async { device_error(Error(404, "not_found")) })
-        .layer(DefaultBodyLimit::max(193))
+        .layer(DefaultBodyLimit::max(DEVICE_BODY))
+}
+pub fn device(app: App) -> Router {
+    device_routes()
         .layer(middleware::from_fn_with_state(app.clone(), device_auth))
         .with_state(app)
 }
 /// The device router for the internet-facing proxy: signed requests only, and
 /// every reply carries an `X3-Mac` (ADR 026). Same routes as `device`.
 pub fn device_signed(app: App) -> Router {
-    Router::new()
-        .route("/device/v1/hello", post(hello))
-        .route("/device/v1/jobs", get(device_jobs))
-        .route("/device/v1/jobs/{job}/payload", get(payload))
-        .route("/device/v1/jobs/{job}/ack", post(ack))
-        .fallback(|| async { device_error(Error(404, "not_found")) })
-        .layer(DefaultBodyLimit::max(193))
+    device_routes()
         .layer(middleware::from_fn_with_state(app.clone(), signed_auth))
         .with_state(app)
 }
@@ -237,7 +252,7 @@ async fn signed_auth(State(app): State<App>, req: Request, next: Next) -> Respon
     let Ok(Some(key)) = app.db.device_key() else {
         return unauthorised();
     };
-    let Ok(body) = axum::body::to_bytes(body, 193).await else {
+    let Ok(body) = axum::body::to_bytes(body, DEVICE_BODY).await else {
         return unauthorised();
     };
     let want = sign::request_mac(&key, parts.method.as_str(), parts.uri.path(), nonce, &body);
@@ -479,40 +494,6 @@ async fn token(
 /// the converter also refuses more than 4096 px a side or 64 MiB decoded.
 const IMAGE_CAP: usize = 8 * 1024 * 1024;
 
-/// How an uploaded picture is fitted (ADR 028). The bytes travel as the
-/// request body; these settings in the query.
-#[derive(Clone, Debug, Serialize)]
-pub struct ImageSpec {
-    pub fit: String,
-    pub orientation: String,
-}
-impl ImageSpec {
-    fn validate(&self) -> Result<()> {
-        if !matches!(self.fit.as_str(), "contain" | "cover")
-            || !matches!(self.orientation.as_str(), "auto" | "landscape" | "portrait")
-        {
-            return Err(invalid());
-        }
-        Ok(())
-    }
-    pub fn convert(&self, bytes: &[u8]) -> Result<Vec<u8>> {
-        self.validate()?;
-        x3_tools::token(
-            bytes,
-            if self.fit == "cover" {
-                x3_tools::Fit::Cover
-            } else {
-                x3_tools::Fit::Contain
-            },
-            match self.orientation.as_str() {
-                "portrait" => x3_tools::Orientation::Portrait,
-                "landscape" => x3_tools::Orientation::Landscape,
-                _ => x3_tools::Orientation::Auto,
-            },
-        )
-        .map_err(|_| Error(422, "conversion_failed"))
-    }
-}
 /// The request as stored for repeat checks: settings and the upload's hash.
 #[derive(Serialize)]
 struct ImageCanonical<'a> {
@@ -541,8 +522,10 @@ fn picture_body(headers: &axum::http::HeaderMap, body: &[u8]) -> Result<()> {
     }
     Ok(())
 }
-fn image_spec(q: &mut BTreeMap<String, String>) -> Result<ImageSpec> {
-    let s = ImageSpec {
+/// How an uploaded picture is fitted (ADR 028). The bytes travel as the
+/// request body; these settings in the query.
+fn shape(q: &mut BTreeMap<String, String>) -> Result<Shape> {
+    let s = Shape {
         fit: q.remove("fit").ok_or_else(invalid)?,
         orientation: q.remove("orientation").ok_or_else(invalid)?,
     };
@@ -559,17 +542,7 @@ async fn image_preview(
     let body = body.map_err(|_| Error(413, "too_large"))?;
     picture_body(&headers, &body)?;
     let mut q = query(raw, &["fit", "orientation"])?;
-    let b = app.picture(image_spec(&mut q)?, body).await?;
-    let h = hash(&b);
-    let (out, _) = png(&b, 0)?;
-    Ok((
-        [
-            ("content-type", "image/png"),
-            ("x3-payload-sha256", h.as_str()),
-        ],
-        out,
-    )
-        .into_response())
+    preview_of(app.picture(shape(&mut q)?, body).await?, false).await
 }
 /// `POST /api/v1/images?submission_id=&fit=&orientation=&show=&name=&expected_sha256=`,
 /// body: the picture. Converted now; the job holds the finished payload.
@@ -595,7 +568,7 @@ async fn image(
     let submission_id = uuid::Uuid::parse_str(&q.remove("submission_id").ok_or_else(invalid)?)
         .map_err(|_| invalid())?
         .to_string();
-    let spec = image_spec(&mut q)?;
+    let spec = shape(&mut q)?;
     let show = match q.remove("show").as_deref() {
         None | Some("0") => false,
         Some("1") => true,
@@ -660,25 +633,32 @@ fn spec_query(raw: Option<String>) -> Result<TokenSpec> {
             .ok_or_else(invalid)?
             .parse()
             .map_err(|_| invalid())?,
-        fit: q.remove("fit").ok_or_else(invalid)?,
-        orientation: q.remove("orientation").ok_or_else(invalid)?,
+        shape: shape(&mut q)?,
     };
     s.validate()?;
     Ok(s)
 }
-/// Renders one screen; returns the PNG and the number of screens.
-fn png(bytes: &[u8], page: usize) -> Result<(Vec<u8>, usize)> {
+/// Renders one screen; returns the PNG and the number of screens. A `token`
+/// gets the counts the X3 puts below it; a picture does not.
+fn png(bytes: &[u8], token: bool, page: usize) -> Result<(Vec<u8>, usize)> {
     let failed = || Error(422, "conversion_failed");
     let (image, pages) = if bytes.starts_with(b"X3TK") {
         if page != 0 {
             return Err(Error(404, "not_found"));
         }
-        (x3_tools::token_preview(bytes).map_err(|_| failed())?, 1)
+        let image = if token {
+            sim::token_screen(bytes).map_err(|_| failed())?
+        } else {
+            x3_tools::token_preview(bytes).map_err(|_| failed())?
+        };
+        (image, 1)
     } else {
         let article = x3_proto::payload::Article::decode(bytes).map_err(|_| failed())?;
-        let starts = sim::article_pages(article.text, 5000).map_err(|_| failed())?;
+        let starts = sim::reader_pages(article.text).map_err(|_| failed())?;
         let start = *starts.get(page).ok_or(Error(404, "not_found"))?;
-        let image = sim::article(article.text, start).map_err(|_| failed())?.0;
+        let image = sim::reader_page(article.text, start)
+            .map_err(|_| failed())?
+            .0;
         (image, starts.len())
     };
     let mut out = std::io::Cursor::new(Vec::new());
@@ -687,18 +667,22 @@ fn png(bytes: &[u8], page: usize) -> Result<(Vec<u8>, usize)> {
         .map_err(|_| failed())?;
     Ok((out.into_inner(), pages))
 }
-async fn preview(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Response> {
-    let b = app.token(spec_query(raw)?).await?;
-    let h = hash(&b);
-    let (out, _) = png(&b, 0)?;
+/// The first screen of a payload just made, with its hash: queueing sends the
+/// hash back, so what is queued is what was seen.
+async fn preview_of(payload: Vec<u8>, token: bool) -> Result<Response> {
+    let sha = hash(&payload);
+    let (out, _) = blocking(move || png(&payload, token, 0)).await?;
     Ok((
         [
             ("content-type", "image/png"),
-            ("x3-payload-sha256", h.as_str()),
+            ("x3-payload-sha256", sha.as_str()),
         ],
         out,
     )
         .into_response())
+}
+async fn preview(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Response> {
+    preview_of(app.token(spec_query(raw)?).await?, true).await
 }
 /// Most search results the page shows.
 const RESULTS: usize = 30;
@@ -848,10 +832,9 @@ async fn job_preview(
         .transpose()
         .map_err(|_| invalid())?
         .unwrap_or(0);
+    let token = app.db.job(&id)?.kind == "token";
     let b = app.db.payload(&id, false)?;
-    let (out, pages) = tokio::task::spawn_blocking(move || png(&b, page))
-        .await
-        .map_err(|_| Error(422, "conversion_failed"))??;
+    let (out, pages) = blocking(move || png(&b, token, page)).await?;
     Ok((
         [
             ("content-type", "image/png".to_owned()),
@@ -881,10 +864,8 @@ async fn forget(State(app): State<App>, Path(id): Path<String>) -> Result<Status
 }
 async fn saved_preview(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
     saved_id(&id)?;
-    let (_, b) = app.db.saved_payload(&id)?;
-    let (out, _) = tokio::task::spawn_blocking(move || png(&b, 0))
-        .await
-        .map_err(|_| Error(422, "conversion_failed"))??;
+    let (entry, b) = app.db.saved_payload(&id)?;
+    let (out, _) = blocking(move || png(&b, entry.kind == "token", 0)).await?;
     Ok((
         [
             ("content-type", "image/png"),
@@ -932,6 +913,67 @@ async fn send_again(
     })?;
     app.db.saved_used(&id)?;
     Ok(submitted(j, new))
+}
+async fn deck_list(State(app): State<App>) -> Result<Json<serde_json::Value>> {
+    Ok(Json(app.deck_overview()?))
+}
+async fn deck_look(
+    State(app): State<App>,
+    body: std::result::Result<Json<LookRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<decks::Look>> {
+    Ok(Json(app.look(&json(body)?.url).await?))
+}
+async fn deck(
+    State(app): State<App>,
+    body: std::result::Result<Json<DeckRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response> {
+    let r = json(body)?;
+    let id = app.queue_deck(&r.url, &r.name, &r.keys).await?;
+    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({"id": id}))).into_response())
+}
+fn deck_id(id: &str) -> Result<()> {
+    x3_proto::deck::deck_id(id)
+        .map(|_| ())
+        .map_err(|_| invalid())
+}
+async fn deck_update(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    deck_id(&id)?;
+    Ok(Json(app.update_deck(&id).await?))
+}
+async fn deck_remove(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode> {
+    deck_id(&id)?;
+    app.db.remove_deck(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn device_decks(
+    State(app): State<App>,
+    body: std::result::Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    let result = (|| {
+        let b = body.map_err(|_| Error(413, "too_large"))?;
+        let have = x3_proto::deck::Have::parse(&b).map_err(|_| invalid())?;
+        let list = app.db.deck_report(have)?;
+        let mut out = [0; DEVICE_BODY];
+        let n = x3_proto::deck::Current {
+            list: list.as_ref().map(|(sha, len)| (sha.as_str(), *len)),
+        }
+        .write(&mut out)
+        .map_err(|_| Error(503, "unavailable"))?;
+        Ok::<_, Error>(plain(200, out[..n].to_vec()))
+    })();
+    result.unwrap_or_else(device_error)
+}
+async fn device_deck_file(State(app): State<App>, Path(sha): Path<String>) -> Response {
+    let file = x3_proto::hash(&sha)
+        .map_err(|_| Error(404, "not_found"))
+        .and_then(|sha| app.db.deck_file(sha));
+    match file {
+        Ok(bytes) => ([("content-type", "application/octet-stream")], bytes).into_response(),
+        Err(e) => device_error(e),
+    }
 }
 async fn device_info(State(app): State<App>) -> Result<Json<serde_json::Value>> {
     Ok(Json(app.db.device()?))
@@ -1011,43 +1053,34 @@ async fn ack(
     })();
     result.unwrap_or_else(device_error)
 }
+/// Makes the payload of an article or token job from its stored request.
+async fn prepare(app: &App, job: &str, kind: &str, created: i64, request: &str) -> Result<Vec<u8>> {
+    let failed = || Error(422, "conversion_failed");
+    if kind != "article" {
+        let r: TokenRequest = serde_json::from_str(request).map_err(|_| failed())?;
+        return app.token(r.spec()).await;
+    }
+    let (title, url, text, summary) = if let Ok(r) = serde_json::from_str::<ArticleRequest>(request)
+    {
+        let text = crate::reader::prepare(&r.text, &r.source_url);
+        (r.title, r.source_url, text, r.kind == "summary")
+    } else {
+        let r: LinkRequest = serde_json::from_str(request).map_err(|_| failed())?;
+        let page = app.links.page(&r.url).await?;
+        app.db.set_title(job, &page.title)?;
+        let text = crate::reader::finish(page.text);
+        (page.title, r.url, text, r.kind == "summary")
+    };
+    x3_tools::article(&title, &url, &text, summary, created as u64).map_err(|_| failed())
+}
 /// One preparation worker; a restart retries a persisted preparation.
 pub async fn prepare_one(app: &App) -> Result<bool> {
     let Some((j, c, prepared)) = app.db.pending()? else {
         return Ok(false);
     };
-    let result = if let Some(b) = prepared {
-        Ok(b)
-    } else if j.kind == "article" {
-        if let Ok(r) = serde_json::from_str::<ArticleRequest>(&c) {
-            x3_tools::article(
-                &r.title,
-                &r.source_url,
-                &crate::reader::prepare(&r.text, &r.source_url),
-                r.kind == "summary",
-                j.created as u64,
-            )
-            .map_err(|_| Error(422, "conversion_failed"))
-        } else {
-            let r: LinkRequest = serde_json::from_str(&c).map_err(|_| invalid())?;
-            match app.links.page(&r.url).await {
-                Ok(page) => {
-                    app.db.set_title(&j.job, &page.title)?;
-                    x3_tools::article(
-                        &page.title,
-                        &r.url,
-                        &crate::reader::finish(page.text),
-                        r.kind == "summary",
-                        j.created as u64,
-                    )
-                    .map_err(|_| Error(422, "conversion_failed"))
-                }
-                Err(e) => Err(e),
-            }
-        }
-    } else {
-        let r: TokenRequest = serde_json::from_str(&c).map_err(|_| invalid())?;
-        app.token(r.spec()).await
+    let result = match prepared {
+        Some(b) => Ok(b),
+        None => prepare(app, &j.job, &j.kind, j.created, &c).await,
     };
     app.db.prepared(&j.job, result.as_deref().map_err(|e| *e))?;
     Ok(true)
@@ -1056,6 +1089,8 @@ pub async fn worker(app: App) {
     loop {
         match prepare_one(&app).await {
             Ok(true) => {}
+            // Single items first, then the pictures of decks.
+            _ if matches!(decks::prepare_one(&app).await, Ok(true)) => {}
             _ => tokio::time::sleep(Duration::from_millis(500)).await,
         }
     }

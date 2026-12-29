@@ -36,6 +36,8 @@ what it does not. It is a self-review, **not an independent audit**.
 - The device API needs a per-device token, stored only as a SHA-256 hash.
 - Article links: private, loopback, link-local, metadata and similar addresses are refused
   when the name is resolved, so redirects and DNS tricks cannot reach them.
+- Deck links: only Moxfield and Archidekt addresses are accepted, answers are capped in size,
+  and a deck keeps at most 40 tokens.
 - Uploaded images are decoded with limits (8 MiB file, 4,096 px a side, 64 MiB decoded).
 - The test mode without Access refuses to start unless every listener is on loopback.
 - The container runs read-only, unprivileged, with no capabilities.
@@ -72,7 +74,8 @@ firmware is permissively licensed.
 
 - No fuzzing; the parsers have hostile-input tests, not a fuzzer.
 - No penetration test of a deployed Cloudflare and proxy setup.
-- No test of real SD cards losing power in the middle of a write.
+- No test of real SD cards losing power in the middle of a write, or of a reset while a deck
+  is copied (the host tests cover it).
 
 ## Reporting a problem
 

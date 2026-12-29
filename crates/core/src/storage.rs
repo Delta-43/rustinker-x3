@@ -416,24 +416,3 @@ pub fn delete(s: &mut impl Store, old: &Record, generation: u32) -> Result<Recor
     persist(s, &new)?;
     Ok(new)
 }
-/// Select oldest committed token, excluding the item currently on screen.
-/// Caller passes only latest non-deleted records, one per logical item.
-pub fn token_victim<'a>(
-    records: &'a [Record],
-    on_screen: &str,
-    limit: usize,
-) -> Result<Option<&'a Record>, Error> {
-    if limit == 0 {
-        return Err(Error::Invalid);
-    }
-    let count = records.iter().filter(|r| r.token && !r.deleted).count();
-    if count <= limit {
-        return Ok(None);
-    }
-    records
-        .iter()
-        .filter(|r| r.token && !r.deleted && r.item() != on_screen)
-        .min_by_key(|r| r.payload_generation)
-        .map(Some)
-        .ok_or(Error::Storage)
-}
